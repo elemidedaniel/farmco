@@ -1,0 +1,15 @@
+ROLES = ("cashier", "manager", "owner")
+PAYMENT_METHODS = ("cash", "transfer", "pos")           # money received
+ORDER_PAYMENT_METHODS = PAYMENT_METHODS + ("deposit",)  # "deposit" = a held deposit applied at pickup
+CATEGORIES = ("poultry", "livestock", "fish", "eggs", "other")
+SEGMENTS = ("walk-in", "regular", "restaurant", "reseller", "other")
+
+DEFAULT_SETTINGS = {
+    "business_name": "FarmCo",
+    "business_phone": "",
+    "receipt_footer": "Thank you for buying from FarmCo.",
+    "preorder_hold_hours": "24",        # a pre-order is held this long after the pickup time
+    "late_fee_bp": "100",               # then this many basis points (100 = 1%) of the order total, per extra day
+    "large_price_change_pct": "15",     # a price change at least this big alerts the owner
+    "slow_mover_days": "14",            # a product unsold this long is marked as stuck
+}
