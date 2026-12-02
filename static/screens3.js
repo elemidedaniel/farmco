@@ -34,6 +34,7 @@ FC.screens.reports = function (view) {
     body.append(h("div", { class: "kpis" }, kpi("Sales (items)", naira(ov.revenue_kobo)), kpi("Orders", ov.orders, `average ${naira(ov.avg_order_kobo)}`),
       kpi("Gross profit", ov.gross_profit_kobo == null ? "Set costs" : naira(ov.gross_profit_kobo), ov.margin_pct == null ? "enter costs under Prices" : `${ov.margin_pct}% margin · costs known for ${ov.cost_coverage_pct}% of sales`),
       kpi("Late fees", naira(ov.late_fees_kobo)), kpi("Deposits held", naira(ov.deposits_held_kobo), "not sales until collected")));
+    if (ov.margin_pct != null && ov.margin_pct < 0) body.append(h("div", { class: "note red" }, "Profit is negative in this period. If that is not true, the costs entered under Prices are probably wrong: a cost is for ONE kg or ONE egg, not a crate. Costs saved on past sales are not changed when you correct a cost."));
     const label = (p) => (gran === "month" ? monthName(p.period) : p.period.slice(5));
     body.append(h("div", { class: "card" }, h("h2", {}, `Sales by ${gran}`), ts.points.length ? bars(ts.points.map((p) => ({ value: p.revenue_kobo, label: label(p), short: gran === "day" ? p.period.slice(8) : label(p) })), naira, true) : h("p", { class: "muted" }, "No sales in this period.")));
 
@@ -104,18 +105,34 @@ FC.screens.prices = async function (view) {
     await loadProducts();
     const prods = FC.products;
     clear(box).append(h("div", { class: "card scroll" }, h("h2", {}, "Prices and costs"),
-      h("p", { class: "small muted" }, "Prices are per kg (or per egg for eggs; a crate is 30 eggs). Costs are what a kg or egg costs the farm, and are never shown to cashiers. A price change applies to new orders only; old orders keep their price."),
+      h("p", { class: "small muted" }, "Prices are per kg (or per egg for eggs; a crate is 30 eggs). Costs are what ONE kg (or ONE egg, for eggs) costs the farm to produce: total production cost divided by the kg or eggs produced. Never enter a crate cost here. Cashiers never see costs. A price change applies to new orders only; old orders keep their price."),
       h("table", {}, h("tr", {}, h("th", {}, "Product"), h("th", {}, "Sold by"), h("th", {}, "Price (naira)"), h("th", { class: "n" }, "Price per sale unit"), h("th", {}, "Cost (naira)"), h("th", {}, "Active"), h("th", {})),
         prods.map((p) => {
           const price = h("input", { type: "number", min: "0", step: "any", style: "width:110px", value: p.price_per_base_kobo != null ? p.price_per_base_kobo / 100 : "", placeholder: "not set", "aria-label": `Price of ${p.name}` });
           const cost = h("input", { type: "number", min: "0", step: "any", style: "width:110px", value: p.cost_per_base_kobo != null ? p.cost_per_base_kobo / 100 : "", placeholder: "not set", "aria-label": `Cost of ${p.name}` });
           const active = h("input", { type: "checkbox", checked: p.active });
+          const preview = h("div", { class: "small" });
+          const showPreview = () => {
+            const pr = price.value === "" ? null : toKobo(price.value), co = cost.value === "" ? null : toKobo(cost.value);
+            const n = p.base_per_sale_unit;
+            if (pr == null || co == null) { preview.textContent = co == null ? "" : "Set a price to see the profit."; preview.className = "small muted"; return; }
+            const gain = (pr - co) * n, pct = pr ? Math.round(((pr - co) * 1000) / pr) / 10 : 0;
+            const perUnit = p.sale_unit === p.base_unit ? "" : ` per ${p.sale_unit}`;
+            preview.className = "small " + (gain < 0 ? "bold" : "muted");
+            preview.style.color = gain < 0 ? "var(--red)" : "";
+            preview.textContent = (n > 1 ? `Cost ${naira(co * n)} per ${p.sale_unit}. ` : "") + (gain < 0 ? `LOSS of ${naira(-gain)}${perUnit} (${pct}%)` : `Profit ${naira(gain)}${perUnit} (${pct}%)`);
+          };
+          price.addEventListener("input", showPreview); cost.addEventListener("input", showPreview); showPreview();
           return h("tr", { style: p.active ? "" : "opacity:.55" }, h("td", {}, h("strong", {}, p.name), h("div", { class: "small muted" }, p.family + " · " + p.category)),
             h("td", {}, p.base_per_sale_unit > 1 ? `${p.sale_unit} (${p.base_per_sale_unit} ${p.base_unit}s)` : p.sale_unit),
             h("td", {}, price, h("span", { class: "small muted" }, ` per ${p.base_unit}`)), h("td", { class: "n" }, p.price_per_sale_unit_kobo != null ? `${naira(p.price_per_sale_unit_kobo)} / ${p.sale_unit}` : "–"),
-            h("td", {}, cost), h("td", {}, active),
+            h("td", {}, cost, h("span", { class: "small muted" }, ` per ${p.base_unit}`), preview), h("td", {}, active),
             h("td", {}, h("button", { class: "btn", onclick: async () => {
               const newPrice = price.value === "" ? null : toKobo(price.value);
+              const newCost = cost.value === "" ? null : toKobo(cost.value);
+              const finalPrice = newPrice != null ? newPrice : p.price_per_base_kobo;
+              if (newCost != null && finalPrice != null && newCost > finalPrice &&
+                  !confirm(`${p.name}: the cost (${naira(newCost)} per ${p.base_unit}) is higher than the price (${naira(finalPrice)} per ${p.base_unit}). Every sale would be a loss. Is the cost per ${p.base_unit}, not per ${p.sale_unit}? Save anyway?`)) return;
               if (newPrice && p.price_per_base_kobo && Math.abs(newPrice - p.price_per_base_kobo) * 100 >= 15 * p.price_per_base_kobo &&
                   !confirm(`${p.name}: ${naira(p.price_per_base_kobo)} → ${naira(newPrice)}. That is a big change and the owner will be alerted. Continue?`)) return;
               const ok = await attempt(async () => {
