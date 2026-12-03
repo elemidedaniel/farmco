@@ -139,7 +139,10 @@ def list_products(user: User = Depends(current_user), db: Session = Depends(get_
 
 @router.get("/meta")
 def meta(user: User = Depends(current_user)) -> dict:
-    return {"categories": list(CATEGORIES), "segments": list(SEGMENTS), "roles": list(ROLES), "payment_methods": list(PAYMENT_METHODS)}
+    from .production import EXPENSE_CATEGORIES, RECORD_KINDS
+
+    return {"categories": list(CATEGORIES), "segments": list(SEGMENTS), "roles": list(ROLES), "payment_methods": list(PAYMENT_METHODS),
+            "expense_categories": list(EXPENSE_CATEGORIES), "movement_kinds": list(RECORD_KINDS), "event_kinds": ["festival", "promotion", "closure", "other"]}
 
 
 @router.post("/products")
@@ -229,6 +232,7 @@ class ItemIn(BaseModel):
     product_id: int
     quantity: Decimal = Field(gt=0)
     discount_kobo: int = Field(0, ge=0)
+    animal_id: int | None = None  # the tag of a cow or goat being sold
 
 
 class PaymentIn(BaseModel):
@@ -243,6 +247,7 @@ class OrderIn(BaseModel):
     items: list[ItemIn]
     payments: list[PaymentIn]
     note: str = ""
+    standing_order_id: int | None = None
 
 
 class VoidIn(BaseModel):
@@ -257,7 +262,8 @@ def _dump(items: list[BaseModel]) -> list[dict]:
 
 @router.post("/orders")
 def create_order(data: OrderIn, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    payload = {"uuid": data.uuid, "customer_id": data.customer_id, "items": _dump(data.items), "payments": _dump(data.payments), "note": data.note}
+    payload = {"uuid": data.uuid, "customer_id": data.customer_id, "items": _dump(data.items), "payments": _dump(data.payments), "note": data.note,
+               "standing_order_id": data.standing_order_id}
     order, created = orders_svc.create_counter_order(db, user, payload)
     if not created:
         response.status_code = 200

@@ -12,4 +12,7 @@ DEFAULT_SETTINGS = {
     "late_fee_bp": "100",               # then this many basis points (100 = 1%) of the order total, per extra day
     "large_price_change_pct": "15",     # a price change at least this big alerts the owner
     "slow_mover_days": "14",            # a product unsold this long is marked as stuck
+    "margin_low_pct": "10",             # a price giving less profit than this over cost shows "too low"
+    "margin_high_pct": "30",            # a price giving more profit than this over cost shows "too high"
+    "preorder_cancel_fee_pct": "10",    # cancelling a pre-order keeps this % of the deposit
 }

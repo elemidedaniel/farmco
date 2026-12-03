@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from . import clock
 from .constants import PAYMENT_METHODS, SEGMENTS
 from .errors import BusinessError
-from .models import Customer, Deposit, Order, Preorder, PreorderCharge, PreorderItem, User
+from .models import Customer, Deposit, Order, Preorder, PreorderCharge, PreorderItem, Product, User
 from .orders import build_line, check_payments, ensure_shift, next_number, persist_order
 from .pricing import get_int_setting
 from .security import is_manager
@@ -73,6 +73,9 @@ def create_preorder(db: Session, user: User, data: dict) -> Preorder:
 
     lines = []
     for item in data["items"]:
+        product = db.get(Product, item["product_id"])
+        if product is not None and product.category == "livestock":
+            raise BusinessError("Cows and goats cannot be pre-ordered. They are sold at the counter, one animal at a time.")
         lines.append(
             build_line(db, item["product_id"], item["quantity"], 0, item.get("agreed_unit_price_kobo"), now)
         )
@@ -156,7 +159,7 @@ def quote_pickup(db: Session, pre: Preorder, quantities: dict[int, object] | Non
     for item in pre.items:
         qty = quantities.get(item.id)
         qty = qty if qty is not None else item.quantity_milli / 1000
-        lines.append((item, build_line(db, item.product_id, qty, 0, item.agreed_unit_price_kobo, now)))
+        lines.append((item, build_line(db, item.product_id, qty, 0, item.agreed_unit_price_kobo, now, tagged=False)))
     subtotal = sum(l.total_kobo for _, l in lines)
     info = late_info(db, pre, now)
     held = sum(d.amount_kobo for d in pre.deposits if d.status == "held")

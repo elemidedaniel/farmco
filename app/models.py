@@ -10,9 +10,9 @@ instead of changing these. Rules that keep it that way:
 from __future__ import annotations
 
 import uuid as _uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from . import clock
@@ -73,6 +73,12 @@ class Product(Base):
     allow_fraction: Mapped[bool] = mapped_column(Boolean, default=True)  # 2.5 kg yes, 2.5 crates no
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    track_stock: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    low_stock_milli: Mapped[int | None] = mapped_column(Integer, nullable=True)   # alert below this many BASE units (x1000)
+    shelf_life_days: Mapped[int | None] = mapped_column(Integer, nullable=True)   # eggs: alert on lots older than this
+    auto_cost: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")   # cost follows batch costs automatically
+    pricing_method: Mapped[str] = mapped_column(String(6), default="weight", server_default="weight")   # livestock only: "weight" (price per kg) or "cost" (what it cost + profit %)
+    markup_bp: Mapped[int] = mapped_column(Integer, default=0, server_default="0")                       # profit added on top of cost, in basis points (1500 = 15%)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
@@ -140,6 +146,7 @@ class Order(Base):
     customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"), nullable=True)
     channel: Mapped[str] = mapped_column(String(12), default="counter")  # counter | preorder
     preorder_id: Mapped[int | None] = mapped_column(ForeignKey("preorders.id"), nullable=True)
+    standing_order_id: Mapped[int | None] = mapped_column(ForeignKey("standing_orders.id"), nullable=True)
     status: Mapped[str] = mapped_column(String(10), default="completed", index=True)  # completed | void
     subtotal_kobo: Mapped[int] = mapped_column(Integer)
     late_fee_kobo: Mapped[int] = mapped_column(Integer, default=0)
@@ -164,6 +171,7 @@ class OrderItem(Base):
     unit_cost_kobo: Mapped[int | None] = mapped_column(Integer, nullable=True)  # per SALE unit, if known then
     discount_kobo: Mapped[int] = mapped_column(Integer, default=0)
     line_total_kobo: Mapped[int] = mapped_column(Integer)
+    animal_id: Mapped[int | None] = mapped_column(ForeignKey("animals.id"), nullable=True)  # a tagged cow or goat
     order: Mapped[Order] = relationship(back_populates="items")
 
 
@@ -275,3 +283,251 @@ class Alert(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+
+
+# ====================================================================== Phase 2
+class Batch(Base):
+    """A flock, a pond, a laying house, a group of animals: the unit that costs are collected against."""
+
+    __tablename__ = "batches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[str] = mapped_column(String(36), unique=True, default=_uuid4)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    family: Mapped[str] = mapped_column(String(60))          # matches products.family: Chicken, Eggs, Catfish ...
+    started_on: Mapped[date] = mapped_column(Date)
+    start_count: Mapped[int] = mapped_column(Integer, default=0)   # birds, fingerlings or animals at the start
+    status: Mapped[str] = mapped_column(String(10), default="open")  # open | closed
+    closed_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    note: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    # Phase 3: a batch belongs to a department and has its own serial number (BRL-0001, LYR-0001, FSH-0001)
+    kind: Mapped[str] = mapped_column(String(8), default="other", server_default="other")        # broiler | layer | fish | other
+    serial: Mapped[str | None] = mapped_column(String(20), unique=True, nullable=True)
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), nullable=True)
+    expected_days: Mapped[int] = mapped_column(Integer, default=0, server_default="0")          # broilers: about 42-49 days
+    laying_months: Mapped[int] = mapped_column(Integer, default=18, server_default="18")         # layers: how long the hens are expected to lay
+    output_product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), nullable=True)
+    closed_count: Mapped[int | None] = mapped_column(Integer, nullable=True)                      # birds packed / sold off
+    closed_weight_milli: Mapped[int | None] = mapped_column(Integer, nullable=True)               # their total weight, kg x 1000
+    for_sale: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")           # layers: the owner or manager has put the flock up for sale as meat
+
+
+class Department(Base):
+    """One part of the farm: Cows, Goats, Rams, Pigs (individual animals), Broilers, Layers, Fish (batches).
+    Costs and profit are reported per department."""
+
+    __tablename__ = "departments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True)
+    type: Mapped[str] = mapped_column(String(10))                                   # animals | broilers | layers | fish
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), nullable=True, unique=True)   # animals: the kind sold live
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class BatchDeath(Base):
+    __tablename__ = "batch_deaths"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), index=True)
+    day: Mapped[date] = mapped_column(Date)
+    count: Mapped[int] = mapped_column(Integer)
+    cause: Mapped[str] = mapped_column(String(120), default="")
+    recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    layer_daily_id: Mapped[int | None] = mapped_column(ForeignKey("layer_daily.id"), nullable=True)
+
+
+class LayerDaily(Base):
+    """One day's record for a layer batch: eggs by size, broken eggs, hens that died."""
+    __tablename__ = "layer_daily"
+    __table_args__ = (UniqueConstraint("batch_id", "day", name="uq_layer_daily_batch_day"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), index=True)
+    day: Mapped[date] = mapped_column(Date)
+    eggs_min: Mapped[int] = mapped_column(Integer, default=0)
+    eggs_max: Mapped[int] = mapped_column(Integer, default=0)
+    broken: Mapped[int] = mapped_column(Integer, default=0)
+    deaths: Mapped[int] = mapped_column(Integer, default=0)
+    recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Animal(Base):
+    """One tagged cow or goat, so profit can be worked out per animal."""
+
+    __tablename__ = "animals"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[str] = mapped_column(String(36), unique=True, default=_uuid4)
+    tag: Mapped[str] = mapped_column(String(40), unique=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("batches.id"), nullable=True)
+    acquired_on: Mapped[date] = mapped_column(Date)
+    purchase_cost_kobo: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(10), default="alive")  # alive | sold | died
+    sex: Mapped[str] = mapped_column(String(6), default="male", server_default="male")          # male | female
+    dob: Mapped[date | None] = mapped_column(Date, nullable=True)                                # date of birth, or an estimate
+    dob_estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    breed: Mapped[str] = mapped_column(String(60), default="", server_default="")
+    source: Mapped[str] = mapped_column(String(6), default="bought", server_default="bought")   # bought | born
+    mother_id: Mapped[int | None] = mapped_column(ForeignKey("animals.id"), nullable=True)
+    start_value_kobo: Mapped[int] = mapped_column(Integer, default=0, server_default="0")        # bought: price paid. born: birth weight x price per kg
+    for_sale: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")            # males start for sale, females must be put up by a manager
+    died_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    note: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    product: Mapped[Product] = relationship()
+
+
+class AnimalWeight(Base):
+    __tablename__ = "animal_weights"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    animal_id: Mapped[int] = mapped_column(ForeignKey("animals.id"), index=True)
+    weighed_on: Mapped[date] = mapped_column(Date)
+    weight_milli: Mapped[int] = mapped_column(Integer)   # kg x 1000
+    note: Mapped[str] = mapped_column(String(200), default="")
+    weighed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+class AnimalHealth(Base):
+    """One medical entry on an animal's profile. Never deleted: a wrong entry is corrected, and the old one is kept."""
+
+    __tablename__ = "animal_health"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    animal_id: Mapped[int] = mapped_column(ForeignKey("animals.id"), index=True)
+    recorded_on: Mapped[date] = mapped_column(Date)
+    problem: Mapped[str] = mapped_column(String(200))
+    treatment: Mapped[str] = mapped_column(String(300), default="")
+    cost_kobo: Mapped[int] = mapped_column(Integer, default=0)
+    expense_id: Mapped[int | None] = mapped_column(ForeignKey("expenses.id"), nullable=True)
+    recorded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    corrects_id: Mapped[int | None] = mapped_column(ForeignKey("animal_health.id"), nullable=True)
+    superseded_by: Mapped[int | None] = mapped_column(ForeignKey("animal_health.id"), nullable=True)
+    correction_reason: Mapped[str] = mapped_column(String(300), default="")
+
+
+class AnimalSaleFlag(Base):
+    """Who put an animal up for sale, or held it back, and why."""
+
+    __tablename__ = "animal_sale_flags"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    animal_id: Mapped[int] = mapped_column(ForeignKey("animals.id"), index=True)
+    for_sale: Mapped[bool] = mapped_column(Boolean)
+    changed_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class BatchSample(Base):
+    """A sample weighing of fish (or birds) in a batch: average weight of a handful, to follow growth."""
+
+    __tablename__ = "batch_samples"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), index=True)
+    sampled_on: Mapped[date] = mapped_column(Date)
+    sample_size: Mapped[int] = mapped_column(Integer)
+    avg_weight_milli: Mapped[int] = mapped_column(Integer)
+    recorded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+
+class Expense(Base):
+    """Money the farm spent. Never deleted: a wrong entry is voided with a reason."""
+
+    __tablename__ = "expenses"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[str] = mapped_column(String(36), unique=True, default=_uuid4)
+    spent_on: Mapped[date] = mapped_column(Date, index=True)
+    category: Mapped[str] = mapped_column(String(20))
+    amount_kobo: Mapped[int] = mapped_column(Integer)
+    description: Mapped[str] = mapped_column(String(200), default="")
+    supplier: Mapped[str] = mapped_column(String(80), default="")
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("batches.id"), nullable=True, index=True)
+    animal_id: Mapped[int | None] = mapped_column(ForeignKey("animals.id"), nullable=True)
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), nullable=True)   # a cost of one department (feed for the goats). None + no batch + no animal = general farm cost
+    quantity_milli: Mapped[int | None] = mapped_column(Integer, nullable=True)                         # feed in kg x 1000, to work out feed conversion
+    pool: Mapped[str | None] = mapped_column(String(12), nullable=True)   # "herd:<product id>": shared upkeep of one kind of animal ("livestock" = older entries shared by every kind)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    voided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    void_reason: Mapped[str] = mapped_column(String(300), default="")
+
+
+class Conversion(Base):
+    """Dressing live birds: live kg go in, dressed kg come out. The difference is the weight lost."""
+
+    __tablename__ = "conversions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    from_product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    to_product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    from_qty_milli: Mapped[int] = mapped_column(Integer)   # base units x 1000
+    to_qty_milli: Mapped[int] = mapped_column(Integer)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("batches.id"), nullable=True)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+
+class StockMovement(Base):
+    """Every change to stock. On hand = the sum of these rows, in BASE units (eggs, kg) x 1000.
+    kinds: produced, sold, void_return, loss_died, loss_broken, loss_spoiled, gift, home_use,
+           convert_out, convert_in, count_adjust"""
+
+    __tablename__ = "stock_movements"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[str] = mapped_column(String(36), unique=True, default=_uuid4)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("batches.id"), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(20), index=True)
+    quantity_milli: Mapped[int] = mapped_column(Integer)           # signed
+    head_count: Mapped[int | None] = mapped_column(Integer, nullable=True)  # birds or animals, for deaths
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+    lot_date: Mapped[date | None] = mapped_column(Date, nullable=True)      # collection date, for freshness
+    order_item_id: Mapped[int | None] = mapped_column(ForeignKey("order_items.id"), nullable=True, index=True)
+    conversion_id: Mapped[int | None] = mapped_column(ForeignKey("conversions.id"), nullable=True)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    layer_daily_id: Mapped[int | None] = mapped_column(ForeignKey("layer_daily.id"), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class Event(Base):
+    """Festivals, promotions and closures, so a busy or quiet month can be explained."""
+
+    __tablename__ = "events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    kind: Mapped[str] = mapped_column(String(20), default="festival")  # festival | promotion | closure | other
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class StandingOrder(Base):
+    """A repeat order, for example '10 crates every Friday' for a restaurant. It loads into the order screen in one tap."""
+
+    __tablename__ = "standing_orders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    uuid: Mapped[str] = mapped_column(String(36), unique=True, default=_uuid4)
+    name: Mapped[str] = mapped_column(String(80))
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"))
+    weekday: Mapped[int] = mapped_column(Integer)   # 0 = Monday ... 6 = Sunday
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    customer: Mapped[Customer] = relationship()
+    items: Mapped[list[StandingOrderItem]] = relationship(back_populates="standing_order", cascade="all, delete-orphan")
+
+
+class StandingOrderItem(Base):
+    __tablename__ = "standing_order_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    standing_order_id: Mapped[int] = mapped_column(ForeignKey("standing_orders.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    quantity_milli: Mapped[int] = mapped_column(Integer)
+    standing_order: Mapped[StandingOrder] = relationship(back_populates="items")
+    product: Mapped[Product] = relationship()

@@ -224,6 +224,7 @@ def months(db: Session) -> dict:
                 "orders": n,
                 "avg_order_kobo": round(b["revenue_kobo"] / n) if n else 0,
                 "top_products": [{"name": k, "revenue_kobo": v, "share_pct": _pct(v, b["revenue_kobo"])} for k, v in top],
+                "_by_product": dict(b["by_product"]),
             }
         )
     full = [m for m in out if not m["partial"]]
@@ -240,6 +241,20 @@ def months(db: Session) -> dict:
                 m["driver"] = "more orders than usual" if orders_pct >= aov_pct else "bigger orders than usual"
             else:
                 m["driver"] = None
+    # what pushed a month above or below an average month, product by product, and which events fell inside it
+    import calendar
+
+    from .analysis import events_between
+
+    names = {n for m in out for n in m["_by_product"]}
+    avg_by_product = {n: (sum(m["_by_product"].get(n, 0) for m in full) / len(full)) if full else 0 for n in names}
+    for m in out:
+        by_product = m.pop("_by_product")
+        if not m["partial"] and full:
+            moves = sorted(((n, by_product.get(n, 0) - avg_by_product[n]) for n in names), key=lambda kv: abs(kv[1]), reverse=True)[:3]
+            m["product_drivers"] = [{"name": n, "vs_average_kobo": round(v)} for n, v in moves if round(v) != 0]
+        year, mon = (int(x) for x in m["month"].split("-"))
+        m["events"] = [e["name"] for e in events_between(db, date(year, mon, 1), date(year, mon, calendar.monthrange(year, mon)[1]))]
     ranked = sorted(full, key=lambda m: m["revenue_kobo"], reverse=True)
     return {"months": out, "best": ranked[0]["month"] if ranked else None, "ranking": [m["month"] for m in ranked]}
 

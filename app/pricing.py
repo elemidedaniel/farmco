@@ -128,6 +128,7 @@ def create_product(
     if db.scalar(select(Product).where(Product.name == name)):
         raise BusinessError(f"A product named {name} already exists.")
     product = Product(
+        pricing_method="cost" if category == "livestock" else "weight",
         name=name,
         family=(family or name).strip(),
         category=category,
@@ -138,16 +139,22 @@ def create_product(
     )
     db.add(product)
     db.flush()
+    if category == "livestock":
+        from . import farm
+
+        farm.ensure_departments(db)
     return product
 
 
 # What the farm sells today. Everything else is added from the Products screen.
 SEED_PRODUCTS = [
     # name, family, category, sale unit, base unit, base per sale unit, allow fraction, price per base unit (kobo) or None
-    ("Chicken - Live", "Chicken", "poultry", "kg", "kg", 1, True, None),
     ("Chicken - Dressed", "Chicken", "poultry", "kg", "kg", 1, True, None),
     ("Cow", "Cow", "livestock", "kg", "kg", 1, True, None),
     ("Goat", "Goat", "livestock", "kg", "kg", 1, True, None),
+    ("Ram", "Ram", "livestock", "kg", "kg", 1, True, None),
+    ("Pig", "Pig", "livestock", "kg", "kg", 1, True, None),
+    ("Layer - Dressed", "Layer", "poultry", "kg", "kg", 1, True, None),
     ("Catfish", "Catfish", "fish", "kg", "kg", 1, True, None),
     ("Eggs - Min", "Eggs", "eggs", "crate", "egg", 30, False, 15000),  # N150 per egg
     ("Eggs - Max", "Eggs", "eggs", "crate", "egg", 30, False, 20000),  # N200 per egg
@@ -162,3 +169,6 @@ def seed_catalogue(db: Session, owner: User) -> None:
         product.sort_order = (i + 1) * 10
         if price:
             set_price(db, product, price, owner, "Starting price")
+    from . import farm
+
+    farm.ensure_departments(db)

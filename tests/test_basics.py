@@ -24,11 +24,12 @@ def test_money_rules():
 
 def test_setup_seeds_catalogue_with_known_egg_prices(owner):
     prods = {p["name"]: p for p in owner.get("/api/products").json()}
-    assert set(prods) >= {"Chicken - Live", "Chicken - Dressed", "Cow", "Goat", "Catfish", "Eggs - Min", "Eggs - Max"}
+    assert set(prods) >= {"Chicken - Dressed", "Ram", "Pig", "Layer - Dressed", "Cow", "Goat", "Catfish", "Eggs - Min", "Eggs - Max"}
     assert prods["Eggs - Min"]["price_per_base_kobo"] == 15000 and prods["Eggs - Min"]["price_per_sale_unit_kobo"] == 450000
     assert prods["Eggs - Max"]["price_per_sale_unit_kobo"] == 600000 and prods["Eggs - Max"]["base_per_sale_unit"] == 30
-    assert prods["Chicken - Live"]["price_per_base_kobo"] is None   # unpriced until the manager sets it
-    assert prods["Chicken - Live"]["family"] == prods["Chicken - Dressed"]["family"] == "Chicken"
+    assert prods["Chicken - Dressed"]["price_per_base_kobo"] is None   # unpriced until the manager sets it
+    assert "Chicken - Live" not in prods                                # live birds are no longer sold
+    assert prods["Chicken - Dressed"]["family"] == "Chicken" and prods["Layer - Dressed"]["family"] == "Layer"
 
 
 def test_setup_only_once_and_login_rules(app, owner):

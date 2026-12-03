@@ -168,8 +168,8 @@ function showSetup() {
 
 // ---------------------------------------------------------------- shell and navigation
 const NAV = [
-  ["sell", "Sell", () => true], ["orders", "Orders", () => true], ["preorders", "Pre-orders", () => true], ["shift", "Shift", () => true],
-  ["reports", "Reports", isManager], ["prices", "Prices", isManager], ["settings", "Settings", isManager],
+  ["sell", "Sell", () => true], ["orders", "Orders", () => true], ["preorders", "Pre-orders", () => true], ["shift", "Shift", () => true], ["herd", "Herd", () => true],
+  ["reports", "Reports", isManager], ["insights", "Insights", isManager], ["stock", "Stock", isManager], ["costs", "Costs", isManager], ["prices", "Prices", isManager], ["settings", "Settings", isManager],
 ];
 
 async function start() {
@@ -210,16 +210,31 @@ function go(id) {
 $("#logout").addEventListener("click", async () => { await attempt(() => post("/api/auth/logout")); FC.me = null; FC.current = null; showAuth(); });
 
 // ---------------------------------------------------------------- SELL
-FC.cart = { lines: [], customer: null, uuid: uuid(), category: "all", note: "" };
+FC.cart = { lines: [], customer: null, standing: null, uuid: uuid(), category: "all", note: "" };
+FC.animalsFor = {};
 
 FC.screens.sell = function (view) {
   const cart = FC.cart;
   const grid = h("div", { class: "grid" });
   const chips = h("div", { class: "chips" });
   const cartBox = h("div", { class: "card" });
-  const total = () => cart.lines.reduce((s, l) => s + lineKobo(l.product.price_per_sale_unit_kobo, l.qty), 0);
+  // an animal priced by cost has a fixed price for that animal, whatever it weighs on the scale
+  const animalOf = (l) => (l.product.category === "livestock" && l.animal ? (FC.animalsFor[l.product.id] || []).find((x) => x.id === l.animal) : null);
+  const lineTotal = (l) => { const an = animalOf(l); return an && an.price_method === "cost" && an.asking_price_kobo != null ? an.asking_price_kobo : lineKobo(l.product.price_per_sale_unit_kobo, l.qty); };
+  const total = () => cart.lines.reduce((s, l) => s + lineTotal(l), 0);
   const pay = paymentWidget(total, () => drawFooter());
   const footer = h("div", {});
+  const standingBanner = h("div", {});
+  async function loadStanding() {
+    const due = ((await attempt(() => get("/api/standing-orders/due"))) || []).filter((s) => !s.filled_today);
+    clear(standingBanner);
+    due.forEach((s) => standingBanner.append(h("div", { class: "note" }, h("strong", {}, `Regular order today: ${s.name}`), ` (${s.customer.name}, about ${naira(s.estimated_total_kobo)}) `,
+      h("button", { class: "btn alt", onclick: () => {
+        cart.lines = []; cart.standing = s; cart.customer = s.customer;
+        s.items.forEach((i) => { const p = FC.products.find((x) => x.id === i.product_id); if (p) cart.lines.push({ product: p, qty: i.quantity, animal: null }); });
+        pay.reset(); drawCart(); toast("Loaded. Check the quantities and take payment.");
+      } }, "Load into order"))));
+  }
   const cats = ["all", ...new Set(FC.products.filter((p) => p.active).map((p) => p.category))];
 
   function drawChips() {
@@ -235,23 +250,47 @@ FC.screens.sell = function (view) {
   }
   function add(p) {
     const ex = cart.lines.find((l) => l.product.id === p.id);
-    if (ex) ex.qty += 1; else cart.lines.push({ product: p, qty: 1 });
+    if (ex && p.category !== "livestock") ex.qty += 1; else cart.lines.push({ product: p, qty: 1, animal: null });
+    if (p.category === "livestock" && !FC.animalsFor[p.id]) loadAnimals(p.id);
     drawCart();
     const last = $(`[data-line="${p.id}"] input`, cartBox);
     if (last && p.allow_fraction) { last.focus(); last.select(); }
   }
+  async function loadAnimals(pid) {
+    FC.animalsFor[pid] = (await attempt(() => get("/api/animals/available?product_id=" + pid))) || [];
+    drawCart();
+  }
+  function animalPicker(l) {
+    const p = l.product;
+    if (p.category !== "livestock") return null;
+    const list = FC.animalsFor[p.id] || [];
+    if (!list.length) return h("div", { class: "note", style: "grid-column:1/-1" }, `No ${p.name.toLowerCase()} is for sale. A manager must register the animal, or put it up for sale, before it can be sold.`);
+    const cur = list.find((x) => x.id === l.animal);
+    const sel = h("select", { "aria-label": "Animal tag", onchange: (e) => {
+      l.animal = e.target.value ? +e.target.value : null;
+      const a = list.find((x) => x.id === l.animal);
+      l.qty = a && a.latest_weight ? a.latest_weight : 0;
+      l.weighed = false;
+      drawCart();
+    } }, h("option", { value: "" }, "Which animal? (tag)"), list.filter((a) => a.id === l.animal || !cart.lines.some((o) => o !== l && o.animal === a.id))
+      .map((a) => h("option", { value: a.id, selected: a.id === l.animal }, a.tag + (a.latest_weight ? ` · ${qtyText(a.latest_weight)} kg` : ""))));
+    return h("div", { style: "grid-column:1/-1" }, sel,
+      cur ? h("div", { class: "small muted" }, `${cur.sex === "male" ? "Male" : "Female"}${cur.age ? ", " + cur.age : ""}. Last weekly weight ${cur.latest_weight ? qtyText(cur.latest_weight) + " kg" : "none"}. Weigh it now and type the weight above: the price follows the weight at sale.`) : h("div", { class: "small muted" }, "Pick the animal by its ear tag, then enter its weight from the scale."));
+  }
   function drawCart() {
     clear(cartBox);
-    cartBox.append(h("h2", {}, "Order"));
+    cartBox.append(h("h2", {}, "Order"), standingBanner);
     if (!cart.lines.length) cartBox.append(h("p", { class: "muted" }, "Tap a product to add it."));
     for (const l of cart.lines) {
       const p = l.product;
       cartBox.append(h("div", { class: "cart-line", "data-line": p.id },
-        h("div", {}, h("div", { class: "bold" }, p.name), h("div", { class: "small muted" }, `${naira(p.price_per_sale_unit_kobo)} / ${p.sale_unit}`)),
+        h("div", {}, h("div", { class: "bold" }, p.name, p.category === "livestock" && l.animal ? ` · ${((FC.animalsFor[p.id] || []).find((x) => x.id === l.animal) || {}).tag || ""}` : ""), h("div", { class: "small muted" }, (animalOf(l) && animalOf(l).price_method === "cost" ? `Price set for this animal · weigh it at sale` : `${naira(p.price_per_sale_unit_kobo)} / ${p.sale_unit}${p.category === "livestock" ? " · weight at sale" : ""}`))),
         h("input", { type: "number", min: p.allow_fraction ? "0.001" : "1", step: p.allow_fraction ? "0.1" : "1", value: l.qty, "aria-label": `Quantity of ${p.name} in ${p.sale_unit}`,
-          onchange: (e) => { const v = parseFloat(e.target.value); if (!(v > 0) || (!p.allow_fraction && v % 1)) { toast(`${p.name} is sold in whole ${p.sale_unit}s.`, true); e.target.value = l.qty; return; } l.qty = v; drawCart(); } }),
-        h("div", { class: "right bold" }, naira(lineKobo(p.price_per_sale_unit_kobo, l.qty))),
-        h("button", { class: "link", title: "Remove", onclick: () => { cart.lines = cart.lines.filter((x) => x !== l); drawCart(); } }, "✕")));
+          onchange: (e) => { const v = parseFloat(e.target.value); if (!(v > 0) || (!p.allow_fraction && v % 1)) { toast(`${p.name} is sold in whole ${p.sale_unit}s.`, true); e.target.value = l.qty; return; } 
+            if (p.category === "livestock") { const an = (FC.animalsFor[p.id] || []).find((x) => x.id === l.animal); if (an && an.latest_weight && Math.abs(v - an.latest_weight) / an.latest_weight > 0.3 && !confirm(`${v} kg is very different from its last weight (${qtyText(an.latest_weight)} kg). Is that right?`)) { e.target.value = l.qty; return; } }
+            l.qty = v; drawCart(); } }),
+        h("div", { class: "right bold" }, naira(lineTotal(l))),
+        h("button", { class: "link", title: "Remove", onclick: () => { cart.lines = cart.lines.filter((x) => x !== l); drawCart(); } }, "✕"), animalPicker(l)));
     }
     cartBox.append(h("div", { class: "total" }, h("span", {}, "Total"), h("span", {}, naira(total()))), pay.el, footer);
     pay.redraw();
@@ -269,24 +308,26 @@ FC.screens.sell = function (view) {
       (found || []).forEach((c) => list.append(h("div", {}, h("button", { class: "link", onclick: () => { cart.customer = c; custIn.value = c.name; clear(list); } }, `${c.name} ${c.phone}`))));
     } });
     footer.append(h("div", { style: "margin-top:10px" }, custIn, h("div", { class: "cust-list small" })),
-      h("div", { style: "margin-top:10px" }, h("button", { class: "btn big", disabled: !cart.lines.length || !pay.ready(), onclick: submit },
+      h("div", { style: "margin-top:10px" }, h("button", { class: "btn big", disabled: !cart.lines.length || !pay.ready() || cart.lines.some((l) => l.product.category === "livestock" && (!l.animal || !(l.qty > 0))), onclick: submit },
         cart.lines.length ? (pay.ready() ? `Complete sale · ${naira(total())}` : "Payments must add up to the total") : "Add items first")),
-      cart.lines.length ? h("div", { class: "row", style: "margin-top:6px" }, h("button", { class: "link", onclick: () => { cart.lines = []; cart.customer = null; cart.uuid = uuid(); pay.reset(); drawCart(); } }, "Clear order")) : null);
+      cart.lines.length ? h("div", { class: "row", style: "margin-top:6px" }, h("button", { class: "link", onclick: () => { cart.lines = []; cart.customer = null; cart.standing = null; cart.uuid = uuid(); pay.reset(); drawCart(); } }, "Clear order")) : null);
   }
   async function submit() {
     const btn = $("button.big", footer);
     btn.disabled = true;
     const order = await attempt(() => post("/api/orders", { uuid: cart.uuid, customer_id: cart.customer ? cart.customer.id : null,
-      items: cart.lines.map((l) => ({ product_id: l.product.id, quantity: l.qty })), payments: pay.payments() }));
+      items: cart.lines.map((l) => ({ product_id: l.product.id, quantity: l.qty, animal_id: l.animal || null })), payments: pay.payments(), standing_order_id: cart.standing ? cart.standing.id : null }));
     if (!order) { btn.disabled = false; return; }
     toast(`Sale ${order.number} saved · ${naira(order.total_kobo)}`);
     openReceipt("order", order.id);
-    cart.lines = []; cart.customer = null; cart.uuid = uuid(); pay.reset();
+    cart.lines = []; cart.customer = null; cart.standing = null; cart.uuid = uuid(); pay.reset();
+    FC.animalsFor = {};
+    loadStanding();
     drawCart();
   }
 
   view.append(h("div", { class: "sell" }, h("div", {}, chips, grid), cartBox));
-  drawChips(); drawGrid(); drawCart();
+  drawChips(); drawGrid(); drawCart(); loadStanding();
 };
 
 // ---------------------------------------------------------------- ORDERS

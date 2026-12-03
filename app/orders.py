@@ -9,10 +9,10 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import clock, pricing
+from . import clock, herd as herd_svc, pricing, production
 from .constants import ORDER_PAYMENT_METHODS, PAYMENT_METHODS
 from .errors import BusinessError
-from .models import Deposit, Order, OrderChange, OrderItem, Payment, Product, Shift, User
+from .models import Animal, Deposit, Order, OrderChange, OrderItem, Payment, Product, Shift, StandingOrder, User
 from .money import line_total, to_milli
 from .security import is_manager, verify_pin
 
@@ -86,6 +86,7 @@ class Line:
     unit_cost_kobo: int | None
     discount_kobo: int
     total_kobo: int
+    animal_id: int | None = None
 
 
 def build_line(
@@ -95,6 +96,8 @@ def build_line(
     discount_kobo: int = 0,
     unit_price_kobo: int | None = None,
     at: datetime | None = None,
+    animal_id: int | None = None,
+    tagged: bool = True,
 ) -> Line:
     product = db.get(Product, product_id)
     if product is None or not product.active:
@@ -102,11 +105,36 @@ def build_line(
     qty = to_milli(quantity)
     if not product.allow_fraction and qty % 1000:
         raise BusinessError(f"{product.name} is sold in whole {product.sale_unit}s only.")
-    price = unit_price_kobo if unit_price_kobo is not None else pricing.sale_unit_price(db, product, at)
-    if price is None:
+    by_cost = product.category == "livestock" and product.pricing_method == "cost" and animal_id is not None
+    price = unit_price_kobo if unit_price_kobo is not None else (None if by_cost else pricing.sale_unit_price(db, product, at))
+    if price is None and not by_cost:
         raise BusinessError(f"{product.name} has no price yet. Ask the manager to set one.")
     cost = pricing.sale_unit_cost(db, product, at)
-    return Line(product, qty, price, cost, discount_kobo, line_total(price, qty, discount_kobo))
+    if product.category == "livestock" and tagged and animal_id is None:
+        raise BusinessError(f"Pick the animal by its tag for this {product.name}. Cows and goats are sold one animal at a time.")
+    if animal_id is not None:
+        animal = db.get(Animal, animal_id)
+        if animal is None or animal.product_id != product.id:
+            raise BusinessError(f"That tag does not belong to a {product.name}.")
+        if animal.status != "alive":
+            raise BusinessError(f"Animal {animal.tag} is not available (it is {animal.status}).")
+        if not animal.for_sale:
+            raise BusinessError(f"{animal.tag} is not for sale. A manager or the owner must put it up for sale first.")
+        if qty <= 0:
+            raise BusinessError("Enter the animal's weight from the scale.")
+        if qty > 1_500_000:
+            raise BusinessError("That weight is more than any cow or goat. Check the number.")
+        # An animal's price comes from what it has cost, or from its weight, as the manager chose for this kind.
+        herd = herd_svc.Herd(db)
+        carried = sum(herd_svc.carried_cost(db, animal, herd))
+        ask = herd_svc.asking_price(db, animal, herd, carried, weight_kg=qty / 1000)
+        if ask["price_kobo"] is None:
+            raise BusinessError(f"{product.name} has no price per kg yet. Ask the manager to set one.")
+        if ask["method"] == "cost":
+            total = ask["price_kobo"] - discount_kobo
+            return Line(product, qty, round(ask["price_kobo"] * 1000 / qty) if qty else 0, round(carried * 1000 / qty) if qty else None, discount_kobo, total, animal_id)
+        return Line(product, qty, price, round(carried * 1000 / qty) if qty else None, discount_kobo, line_total(price, qty, discount_kobo), animal_id)
+    return Line(product, qty, price, cost, discount_kobo, line_total(price, qty, discount_kobo), animal_id)
 
 
 def check_payments(payments: list[dict], expected_total: int, allow_deposit: bool = False) -> None:
@@ -144,6 +172,7 @@ def persist_order(
     late_fee_kobo: int = 0,
     note: str = "",
     client_uuid: str | None = None,
+    standing_order_id: int | None = None,
     now: datetime,
 ) -> Order:
     subtotal = sum(line.total_kobo for line in lines)
@@ -156,6 +185,7 @@ def persist_order(
         customer_id=customer_id,
         channel=channel,
         preorder_id=preorder_id,
+        standing_order_id=standing_order_id,
         status="completed",
         subtotal_kobo=subtotal,
         late_fee_kobo=late_fee_kobo,
@@ -173,6 +203,7 @@ def persist_order(
             unit_cost_kobo=l.unit_cost_kobo,
             discount_kobo=l.discount_kobo,
             line_total_kobo=l.total_kobo,
+            animal_id=l.animal_id,
         )
         for l in lines
     ]
@@ -188,6 +219,10 @@ def persist_order(
     ]
     db.add(order)
     db.flush()
+    production.add_sale_movements(db, order)
+    for l in lines:
+        if l.animal_id is not None:
+            db.get(Animal, l.animal_id).status = "sold"
     return order
 
 
@@ -201,7 +236,13 @@ def create_counter_order(db: Session, user: User, data: dict) -> tuple[Order, bo
     if not data["items"]:
         raise BusinessError("Add at least one item to the order.")
     now = clock.utcnow()
-    lines = [build_line(db, i["product_id"], i["quantity"], i.get("discount_kobo", 0), None, now) for i in data["items"]]
+    tags = [i.get("animal_id") for i in data["items"] if i.get("animal_id") is not None]
+    if len(tags) != len(set(tags)):
+        raise BusinessError("The same animal is on this order twice.")
+    standing_id = data.get("standing_order_id")
+    if standing_id is not None and db.get(StandingOrder, standing_id) is None:
+        raise BusinessError("That standing order was not found.")
+    lines = [build_line(db, i["product_id"], i["quantity"], i.get("discount_kobo", 0), None, now, i.get("animal_id")) for i in data["items"]]
     total = sum(l.total_kobo for l in lines)
     if total <= 0:
         raise BusinessError("The order total must be more than zero.")
@@ -216,6 +257,7 @@ def create_counter_order(db: Session, user: User, data: dict) -> tuple[Order, bo
         customer_id=data.get("customer_id"),
         note=data.get("note", ""),
         client_uuid=client_uuid,
+        standing_order_id=standing_id,
         now=now,
     )
     db.commit()
@@ -238,6 +280,12 @@ def void_order(db: Session, order: Order, user: User, reason: str, approver: Use
             raise BusinessError("A manager or the owner must approve a void. Enter their username and PIN.", 403)
     before = json.dumps({"status": order.status, "total_kobo": order.total_kobo})
     order.status = "void"
+    production.reverse_sale_movements(db, order)
+    for item in order.items:
+        if item.animal_id is not None:
+            animal = db.get(Animal, item.animal_id)
+            if animal and animal.status == "sold":
+                animal.status = "alive"
     db.add(
         OrderChange(
             order_id=order.id,

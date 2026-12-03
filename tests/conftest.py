@@ -39,10 +39,24 @@ def staff(app, owner):
 
 
 @pytest.fixture()
-def catalogue(staff):
-    """name -> product dict, with chicken, cow, goat and catfish priced per kg."""
+def catalogue(app, staff):
+    """name -> product dict, with chicken, cow, goat and catfish priced per kg.
+
+    Cow and Goat are flipped to the plain 'other' category here, so the many general tests (pricing, reports, stock) can sell
+    them by the kg. The real rules for cows and goats (tag, weight at sale, for-sale flag) are tested in test_livestock.py,
+    which uses the `livestock` fixture instead."""
+    from app.models import Product
+
+    with app.state.SessionLocal() as db:
+        for p in db.query(Product).filter(Product.name.in_(["Cow", "Goat"])):
+            p.category = "other"
+        db.commit()
     owner = staff["owner"]
     prods = {p["name"]: p for p in owner.get("/api/products").json()}
+    if "Chicken - Live" not in prods:      # live birds are no longer sold on a fresh farm; many older tests still use a plain kg product
+        r = owner.post("/api/products", json={"name": "Chicken - Live", "family": "Chicken", "category": "poultry", "sale_unit": "kg", "base_unit": "kg"})
+        assert r.status_code == 200, r.text
+        prods = {p["name"]: p for p in owner.get("/api/products").json()}
     for name, naira in [("Chicken - Live", 3000), ("Chicken - Dressed", 4000), ("Cow", 2500), ("Goat", 3500), ("Catfish", 2800)]:
         r = owner.put(f"/api/products/{prods[name]['id']}/price", json={"price_kobo": naira * 100})
         assert r.status_code == 200, r.text
@@ -60,3 +74,26 @@ def sell(client, product, qty, method="cash", **extra):
     total = (price * round(qty * 1000) + 500) // 1000
     body = {"items": [{"product_id": product["id"], "quantity": qty}], "payments": [{"method": method, "amount_kobo": total}], **extra}
     return client.post("/api/orders", json=body)
+
+
+def backdate(app, to="2026-01-01"):
+    """Prices and costs are set 'now' by fixtures; move them back so tests can sell on earlier frozen dates."""
+    from datetime import datetime
+
+    from app.models import Cost, Price
+
+    with app.state.SessionLocal() as db:
+        for row in [*db.query(Price), *db.query(Cost)]:
+            row.effective_from = datetime.fromisoformat(to)
+        db.commit()
+
+
+@pytest.fixture()
+def livestock(staff):
+    """Real cow and goat products, priced per kg, with their real livestock rules."""
+    owner = staff["owner"]
+    prods = {p["name"]: p for p in owner.get("/api/products").json()}
+    for name, naira in [("Cow", 2500), ("Goat", 3500)]:
+        r = owner.put(f"/api/products/{prods[name]['id']}/price", json={"price_kobo": naira * 100})
+        assert r.status_code == 200, r.text
+    return {p["name"]: p for p in owner.get("/api/products").json()}

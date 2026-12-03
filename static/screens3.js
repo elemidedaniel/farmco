@@ -25,12 +25,13 @@ FC.screens.reports = function (view) {
     const q = `from=${from}&to=${to}`;
     clear(body).append(h("p", { class: "muted" }, "Loading…"));
     const res = await attempt(() => Promise.all([get(`/api/reports/overview?${q}`), get(`/api/reports/products?${q}`), get(`/api/reports/timeseries?granularity=${gran}&${q}`),
-      get("/api/reports/months"), get(`/api/reports/patterns?${q}`), get("/api/alerts")]));
+      get("/api/reports/months"), get(`/api/reports/patterns?${q}`), get("/api/alerts"), get("/api/attention")]));
     if (!res) return;
-    const [ov, pr, ts, mo, pat, alerts] = res;
+    const [ov, pr, ts, mo, pat, alerts, attn] = res;
     clear(body);
     if (alerts.length) body.append(h("div", { class: "card" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "Needs your attention"), h("button", { class: "btn alt", onclick: async () => { await attempt(() => post("/api/alerts/read")); load(); refreshAlertBadge(); } }, "Mark all as seen")),
       alerts.map((a) => h("div", { class: "note" }, `${fmtWhen(a.created_at)} · ${a.message}`))));
+    if (attn.length) body.append(h("div", { class: "card" }, h("h2", {}, "Stock and pre-orders"), attn.map((a) => h("div", { class: "note" }, a.message))));
     body.append(h("div", { class: "kpis" }, kpi("Sales (items)", naira(ov.revenue_kobo)), kpi("Orders", ov.orders, `average ${naira(ov.avg_order_kobo)}`),
       kpi("Gross profit", ov.gross_profit_kobo == null ? "Set costs" : naira(ov.gross_profit_kobo), ov.margin_pct == null ? "enter costs under Prices" : `${ov.margin_pct}% margin · costs known for ${ov.cost_coverage_pct}% of sales`),
       kpi("Late fees", naira(ov.late_fees_kobo)), kpi("Deposits held", naira(ov.deposits_held_kobo), "not sales until collected")));
@@ -54,12 +55,13 @@ FC.screens.reports = function (view) {
     const why = (m) => {
       if (m.partial) return "";
       if (!m.driver) return topText(m);
-      return `${m.driver} (${signed(m.orders_vs_average_pct)} orders, ${signed(m.avg_order_vs_average_pct)} order size). ${topText(m)}`;
+      const drv = (m.product_drivers || []).slice(0, 2).map((d) => `${d.name} ${d.vs_average_kobo > 0 ? "up" : "down"} ${naira(Math.abs(d.vs_average_kobo))}`).join(", ");
+      return `${m.driver} (${signed(m.orders_vs_average_pct)} orders, ${signed(m.avg_order_vs_average_pct)} order size). ${drv ? "Biggest movers: " + drv + ". " : ""}${topText(m)}`;
     };
     const monthRow = (m) => h("tr", {},
       h("td", {}, monthName(m.month), m.month === mo.best ? " ⭐" : "", m.partial ? h("span", { class: "muted small" }, " (month not finished)") : null),
       h("td", { class: "n bold" }, naira(m.revenue_kobo)), h("td", { class: "n" }, m.orders), h("td", { class: "n" }, naira(m.avg_order_kobo)),
-      h("td", { class: "n" }, m.partial ? "–" : signed(m.vs_average_pct)), h("td", { class: "small" }, why(m)));
+      h("td", { class: "n" }, m.partial ? "–" : signed(m.vs_average_pct)), h("td", { class: "small" }, m.events && m.events.length ? [badge(m.events.join(", "), "blue"), " "] : null, why(m)));
     const monthHead = ["Month", "Sales", "Orders", "Average order", "Compared with average month", "What made it stand out"];
     const months = mo.months;
     body.append(h("div", { class: "card scroll" }, h("h2", {}, "Which months sold most"),
@@ -104,6 +106,8 @@ FC.screens.prices = async function (view) {
   async function load() {
     await loadProducts();
     const prods = FC.products;
+    const sugg = {};
+    ((await attempt(() => get("/api/costs/suggestions"))) || []).forEach((r) => { if (r.suggestion) sugg[r.product_id] = r.suggestion; });
     clear(box).append(h("div", { class: "card scroll" }, h("h2", {}, "Prices and costs"),
       h("p", { class: "small muted" }, "Prices are per kg (or per egg for eggs; a crate is 30 eggs). Costs are what ONE kg (or ONE egg, for eggs) costs the farm to produce: total production cost divided by the kg or eggs produced. Never enter a crate cost here. Cashiers never see costs. A price change applies to new orders only; old orders keep their price."),
       h("table", {}, h("tr", {}, h("th", {}, "Product"), h("th", {}, "Sold by"), h("th", {}, "Price (naira)"), h("th", { class: "n" }, "Price per sale unit"), h("th", {}, "Cost (naira)"), h("th", {}, "Active"), h("th", {})),
@@ -126,7 +130,9 @@ FC.screens.prices = async function (view) {
           return h("tr", { style: p.active ? "" : "opacity:.55" }, h("td", {}, h("strong", {}, p.name), h("div", { class: "small muted" }, p.family + " · " + p.category)),
             h("td", {}, p.base_per_sale_unit > 1 ? `${p.sale_unit} (${p.base_per_sale_unit} ${p.base_unit}s)` : p.sale_unit),
             h("td", {}, price, h("span", { class: "small muted" }, ` per ${p.base_unit}`)), h("td", { class: "n" }, p.price_per_sale_unit_kobo != null ? `${naira(p.price_per_sale_unit_kobo)} / ${p.sale_unit}` : "–"),
-            h("td", {}, cost, h("span", { class: "small muted" }, ` per ${p.base_unit}`), preview), h("td", {}, active),
+            h("td", {}, cost, h("span", { class: "small muted" }, ` per ${p.base_unit}`), preview,
+              sugg[p.id] && sugg[p.id].cost_per_base_kobo !== p.cost_per_base_kobo ? h("div", { class: "small" }, `From your batches: ${naira(sugg[p.id].cost_per_base_kobo)} per ${p.base_unit} `,
+                h("button", { class: "link", onclick: () => { cost.value = sugg[p.id].cost_per_base_kobo / 100; showPreview(); } }, "Use")) : null), h("td", {}, active),
             h("td", {}, h("button", { class: "btn", onclick: async () => {
               const newPrice = price.value === "" ? null : toKobo(price.value);
               const newCost = cost.value === "" ? null : toKobo(cost.value);
