@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from . import clock, herd as herd_svc, pricing, production
 from .errors import BusinessError
-from .models import Animal, AnimalHealth, AnimalSaleFlag, AnimalWeight, Product, User
+from .models import Animal, AnimalHealth, DeletedRecord, AnimalSaleFlag, AnimalWeight, Product, User
 from .money import to_milli
 from .security import is_manager
 
@@ -222,11 +222,12 @@ def summary(db: Session, animal: Animal, show_money: bool, herd: herd_svc.Herd |
         "for_sale": animal.for_sale and animal.status == "alive", "age": age_text(animal.dob), "dob": animal.dob.isoformat() if animal.dob else None, "dob_estimated": animal.dob_estimated,
         "breed": animal.breed, "source": animal.source, "acquired_on": animal.acquired_on.isoformat(), "died_on": animal.died_on.isoformat() if animal.died_on else None,
         "latest_weight": latest[1] / 1000 if latest else None, "latest_weighed_on": latest[0].isoformat() if latest else None,
-        "price_method": ask["method"], "asking_price_kobo": ask["price_kobo"], "price_per_kg_kobo": per_kg if ask["method"] == "weight" else None, "note": animal.note,
+        "price_per_kg_kobo": per_kg, "note": animal.note,
+        "estimated_price_kobo": round(per_kg * latest[1] / 1000) if per_kg and latest else None,
     }
     if not show_money:
         return out
-    out["price_per_kg_kobo"] = per_kg
+    out["price_method"], out["asking_price_kobo"] = ask["method"], ask["price_kobo"]
     mother = db.get(Animal, animal.mother_id) if animal.mother_id else None
     out.update(herd_svc.figures(db, animal, herd))
     out.update({"mother_tag": mother.tag if mother else None, "purchase_cost_kobo": animal.purchase_cost_kobo,
@@ -241,7 +242,7 @@ def search(db: Session, q: str, limit: int = 12) -> list[Animal]:
     q = q.strip().upper()
     if not q:
         return []
-    return list(db.scalars(select(Animal).where(func.upper(Animal.tag).like(f"%{q}%")).order_by(Animal.tag).limit(limit)))
+    return list(db.scalars(select(Animal).where(func.upper(Animal.tag).like(f"%{q}%"), Animal.status != "deleted").order_by(Animal.tag).limit(limit)))
 
 
 def set_pricing(db: Session, product: Product, method: str, markup_pct) -> Product:
@@ -256,3 +257,30 @@ def set_pricing(db: Session, product: Product, method: str, markup_pct) -> Produ
     product.pricing_method = method
     product.markup_bp = int(pct * 100)
     return product
+
+
+def delete_animal(db: Session, user: User, animal: Animal, reason: str) -> DeletedRecord:
+    """Owner only. The profile disappears from every list and report and its own costs are cancelled. Its share of shared costs
+    stays where it was charged: it is not handed to the other animals or to the farm. A record of what was deleted is kept."""
+    import json
+
+    from .models import Expense, Order, OrderItem
+
+    if animal.status == "deleted":
+        raise BusinessError("This animal profile is already deleted.")
+    if len(reason.strip()) < 3:
+        raise BusinessError("Give a reason for deleting the profile.")
+    sold = db.scalar(select(OrderItem.id).join(Order, Order.id == OrderItem.order_id).where(OrderItem.animal_id == animal.id, Order.status == "completed"))
+    if sold:
+        raise BusinessError("This animal was sold. Sold animals are part of your sales history and cannot be deleted.")
+    snap = summary(db, animal, True)
+    snap["health"] = health_of(db, animal)
+    rec = DeletedRecord(kind="animal", serial=animal.tag, title=f"{animal.product.name}, {animal.sex}", snapshot=json.dumps(snap, default=str), reason=reason.strip()[:300],
+                        deleted_by=user.id, deleted_on=clock.local_today())
+    db.add(rec)
+    now = clock.utcnow()
+    for e in db.scalars(select(Expense).where(Expense.animal_id == animal.id, Expense.voided_at.is_(None))):
+        e.voided_at, e.voided_by, e.void_reason = now, user.id, f"Profile {animal.tag} deleted"
+    animal.status, animal.died_on = "deleted", clock.local_today()
+    db.flush()
+    return rec

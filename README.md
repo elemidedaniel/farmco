@@ -119,3 +119,9 @@ Forecasting, the WhatsApp daily summary and the ask-your-data AI layer. Phase 1 
 Upgrading: copy this folder over the old one as before. The database migrates itself (0004 and 0005) and a copy of the old data is saved in `backups/before-upgrade-...`. Older shared herd costs become general farm costs.
 
 Still to come (step 2): Orders tab with Pre-orders, Shift moved into Settings, pre-order cancellation with 10% fee, too low / too high price alerts, department profit and loss.
+
+### Changes after step 1
+- **Costs go only on animals that are up for sale.** Feed, wages and other shared costs are charged only for the days an animal was for sale, so a breeding female carries her price and her own medicine, nothing more. The money is still recorded as spent.
+- **At the counter: price = set price per kg x kg on the scale.** The cost-plus-profit figure on an animal's profile is advice (it shows the price per kg that would give your profit %).
+- **Orders and Pre-orders are one page** (two tabs).
+- **Only the owner can delete** an animal profile (not a sold one) or an unused batch. Its own costs are cancelled, its share is not handed to other animals, and a record is kept under Herd > Deleted records. Serial numbers are never reused.

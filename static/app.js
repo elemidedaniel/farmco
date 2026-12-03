@@ -168,7 +168,7 @@ function showSetup() {
 
 // ---------------------------------------------------------------- shell and navigation
 const NAV = [
-  ["sell", "Sell", () => true], ["orders", "Orders", () => true], ["preorders", "Pre-orders", () => true], ["shift", "Shift", () => true], ["herd", "Herd", () => true],
+  ["sell", "Sell", () => true], ["orders", "Orders", () => true], ["shift", "Shift", () => true], ["herd", "Herd", () => true],
   ["reports", "Reports", isManager], ["insights", "Insights", isManager], ["stock", "Stock", isManager], ["costs", "Costs", isManager], ["prices", "Prices", isManager], ["settings", "Settings", isManager],
 ];
 
@@ -218,9 +218,9 @@ FC.screens.sell = function (view) {
   const grid = h("div", { class: "grid" });
   const chips = h("div", { class: "chips" });
   const cartBox = h("div", { class: "card" });
-  // an animal priced by cost has a fixed price for that animal, whatever it weighs on the scale
+  // price = the set price per kg x the weight on the scale
   const animalOf = (l) => (l.product.category === "livestock" && l.animal ? (FC.animalsFor[l.product.id] || []).find((x) => x.id === l.animal) : null);
-  const lineTotal = (l) => { const an = animalOf(l); return an && an.price_method === "cost" && an.asking_price_kobo != null ? an.asking_price_kobo : lineKobo(l.product.price_per_sale_unit_kobo, l.qty); };
+  const lineTotal = (l) => lineKobo(l.product.price_per_sale_unit_kobo, l.qty);
   const total = () => cart.lines.reduce((s, l) => s + lineTotal(l), 0);
   const pay = paymentWidget(total, () => drawFooter());
   const footer = h("div", {});
@@ -284,7 +284,7 @@ FC.screens.sell = function (view) {
     for (const l of cart.lines) {
       const p = l.product;
       cartBox.append(h("div", { class: "cart-line", "data-line": p.id },
-        h("div", {}, h("div", { class: "bold" }, p.name, p.category === "livestock" && l.animal ? ` · ${((FC.animalsFor[p.id] || []).find((x) => x.id === l.animal) || {}).tag || ""}` : ""), h("div", { class: "small muted" }, (animalOf(l) && animalOf(l).price_method === "cost" ? `Price set for this animal · weigh it at sale` : `${naira(p.price_per_sale_unit_kobo)} / ${p.sale_unit}${p.category === "livestock" ? " · weight at sale" : ""}`))),
+        h("div", {}, h("div", { class: "bold" }, p.name, p.category === "livestock" && l.animal ? ` · ${((FC.animalsFor[p.id] || []).find((x) => x.id === l.animal) || {}).tag || ""}` : ""), h("div", { class: "small muted" }, `${naira(p.price_per_sale_unit_kobo)} per ${p.sale_unit}${p.category === "livestock" ? ` × the kg on the scale = ${naira(lineTotal(l))}` : ""}`)),
         h("input", { type: "number", min: p.allow_fraction ? "0.001" : "1", step: p.allow_fraction ? "0.1" : "1", value: l.qty, "aria-label": `Quantity of ${p.name} in ${p.sale_unit}`,
           onchange: (e) => { const v = parseFloat(e.target.value); if (!(v > 0) || (!p.allow_fraction && v % 1)) { toast(`${p.name} is sold in whole ${p.sale_unit}s.`, true); e.target.value = l.qty; return; } 
             if (p.category === "livestock") { const an = (FC.animalsFor[p.id] || []).find((x) => x.id === l.animal); if (an && an.latest_weight && Math.abs(v - an.latest_weight) / an.latest_weight > 0.3 && !confirm(`${v} kg is very different from its last weight (${qtyText(an.latest_weight)} kg). Is that right?`)) { e.target.value = l.qty; return; } }

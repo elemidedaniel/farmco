@@ -105,9 +105,8 @@ def build_line(
     qty = to_milli(quantity)
     if not product.allow_fraction and qty % 1000:
         raise BusinessError(f"{product.name} is sold in whole {product.sale_unit}s only.")
-    by_cost = product.category == "livestock" and product.pricing_method == "cost" and animal_id is not None
-    price = unit_price_kobo if unit_price_kobo is not None else (None if by_cost else pricing.sale_unit_price(db, product, at))
-    if price is None and not by_cost:
+    price = unit_price_kobo if unit_price_kobo is not None else pricing.sale_unit_price(db, product, at)
+    if price is None:
         raise BusinessError(f"{product.name} has no price yet. Ask the manager to set one.")
     cost = pricing.sale_unit_cost(db, product, at)
     if product.category == "livestock" and tagged and animal_id is None:
@@ -124,16 +123,10 @@ def build_line(
             raise BusinessError("Enter the animal's weight from the scale.")
         if qty > 1_500_000:
             raise BusinessError("That weight is more than any cow or goat. Check the number.")
-        # An animal's price comes from what it has cost, or from its weight, as the manager chose for this kind.
+        # The price is the set price per kg times the weight on the scale. What the animal cost is stored for the profit report only.
         herd = herd_svc.Herd(db)
         carried = sum(herd_svc.carried_cost(db, animal, herd))
-        ask = herd_svc.asking_price(db, animal, herd, carried, weight_kg=qty / 1000)
-        if ask["price_kobo"] is None:
-            raise BusinessError(f"{product.name} has no price per kg yet. Ask the manager to set one.")
-        if ask["method"] == "cost":
-            total = ask["price_kobo"] - discount_kobo
-            return Line(product, qty, round(ask["price_kobo"] * 1000 / qty) if qty else 0, round(carried * 1000 / qty) if qty else None, discount_kobo, total, animal_id)
-        return Line(product, qty, price, round(carried * 1000 / qty) if qty else None, discount_kobo, line_total(price, qty, discount_kobo), animal_id)
+        return Line(product, qty, price, round(carried * 1000 / qty), discount_kobo, line_total(price, qty, discount_kobo), animal_id)
     return Line(product, qty, price, cost, discount_kobo, line_total(price, qty, discount_kobo), animal_id)
 
 

@@ -531,3 +531,18 @@ class StandingOrderItem(Base):
     quantity_milli: Mapped[int] = mapped_column(Integer)
     standing_order: Mapped[StandingOrder] = relationship(back_populates="items")
     product: Mapped[Product] = relationship()
+
+
+class DeletedRecord(Base):
+    """What was deleted, by whom and why. An animal or batch profile is removed from every list and report, but this record is kept."""
+
+    __tablename__ = "deleted_records"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10))                # animal | batch
+    serial: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(120), default="")
+    snapshot: Mapped[str] = mapped_column(Text, default="{}")    # the profile as it was, as JSON
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    deleted_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    deleted_on: Mapped[date] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)

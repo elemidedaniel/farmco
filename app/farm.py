@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from . import clock, herd as herd_svc, pricing, production
 from .errors import BusinessError
-from .models import Animal as Animal_, Batch, BatchDeath, Department, Expense, LayerDaily, Product, StockMovement, User
+from .models import Animal as Animal_, Batch, BatchDeath, DeletedRecord, Department, Expense, LayerDaily, Product, StockMovement, User
 from .money import to_milli
 
 KINDS = {
@@ -391,8 +391,30 @@ def summary(db: Session, batch: Batch, herd: herd_svc.Herd, show_money: bool = T
     return out
 
 
+def delete_batch(db: Session, user: User, batch: Batch, reason: str) -> DeletedRecord:
+    """Owner only. Only a batch that has not put anything into stock can be deleted. Its own costs are cancelled; a record is kept."""
+    import json
+
+    if batch.status == "deleted":
+        raise BusinessError("This batch is already deleted.")
+    if len(reason.strip()) < 3:
+        raise BusinessError("Give a reason for deleting the batch.")
+    if batch.status == "closed" or db.scalar(select(StockMovement.id).where(StockMovement.batch_id == batch.id)):
+        raise BusinessError("This batch has put stock on the shelf, so it is part of your history. Closed batches and flocks with egg records cannot be deleted.")
+    snap = summary(db, batch, herd_svc.Herd(db))
+    rec = DeletedRecord(kind="batch", serial=batch.serial or batch.name, title=f"{batch.kind} batch, {batch.start_count} at start", snapshot=json.dumps(snap, default=str),
+                        reason=reason.strip()[:300], deleted_by=user.id, deleted_on=clock.local_today())
+    db.add(rec)
+    now = clock.utcnow()
+    for e in db.scalars(select(Expense).where(Expense.batch_id == batch.id, Expense.voided_at.is_(None))):
+        e.voided_at, e.voided_by, e.void_reason = now, user.id, f"Batch {batch.serial} deleted"
+    batch.status, batch.closed_on = "deleted", clock.local_today()
+    db.flush()
+    return rec
+
+
 def list_batches(db: Session, herd: herd_svc.Herd, kind: str | None = None, show_money: bool = True) -> list[dict]:
-    q = select(Batch).order_by(Batch.status.desc(), Batch.started_on.desc(), Batch.id.desc())
+    q = select(Batch).where(Batch.status != "deleted").order_by(Batch.status.desc(), Batch.started_on.desc(), Batch.id.desc())
     if kind:
         q = q.where(Batch.kind == kind)
     return [summary(db, b, herd, show_money) for b in db.scalars(q)]

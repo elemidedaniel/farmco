@@ -118,13 +118,14 @@ async function openProfile(id, done) {
   const parts = [];
   parts.push(h("p", { class: "muted" }, `${a.product} · ${sexWord(a.sex)}${a.age ? " · " + a.age + (a.dob_estimated ? " (estimated)" : "") : ""}${a.breed ? " · " + a.breed : ""} · ${a.source === "born" ? "born on the farm" + (a.mother_tag ? ", mother " + a.mother_tag : "") : "bought"} · here since ${fmtWhen(a.acquired_on)}`));
   const money = [kpi("Started at", naira(a.start_value_kobo), a.source === "born" ? "birth weight × price per kg" : "price paid"), kpi("Medicine and direct costs", naira(a.direct_costs_kobo)),
-    kpi("Share of herd upkeep", naira(a.upkeep_kobo), "feed, power, transport…"), kpi("Carried cost", naira(a.carried_cost_kobo), "all of the above")];
+    kpi("Share of upkeep", naira(a.upkeep_kobo), a.for_sale ? "feed, power, wages… while up for sale" : "none: only animals for sale carry upkeep"), kpi("Carried cost", naira(a.carried_cost_kobo), "all of the above")];
   parts.push(h("div", { class: "kpis" }, money));
   if (a.sold_for_kobo != null) parts.push(h("div", { class: "kpis" }, kpi("Sold for", naira(a.sold_for_kobo), `${qtyText(a.sold_weight)} kg`), kpi("Profit over what it cost", naira(a.growth_profit_kobo), "after its starting value"),
     kpi("Cash profit", naira(a.cash_profit_kobo), a.source === "born" ? "its starting value was never paid in cash" : "same as above for a bought animal"), kpi("Break-even was", naira(a.break_even_per_kg_kobo) + " / kg")));
   else if (a.status === "alive") {
     parts.push(h("div", { class: "kpis" }, kpi("Weight", a.latest_weight == null ? "never weighed" : qtyText(a.latest_weight) + " kg", a.gain_28d_kg == null ? "needs 2 weeks of weights" : `${a.gain_28d_kg >= 0 ? "+" : ""}${a.gain_28d_kg} kg in 28 days`),
-      kpi("Worth now", a.estimated_value_kobo == null ? "–" : naira(a.estimated_value_kobo), a.price_per_kg_kobo ? `at ${naira(a.price_per_kg_kobo)} / kg` : ""), kpi("Break-even price", a.break_even_per_kg_kobo == null ? "–" : naira(a.break_even_per_kg_kobo) + " / kg", "carried cost ÷ weight")));
+      kpi("Worth now", a.estimated_value_kobo == null ? "–" : naira(a.estimated_value_kobo), a.price_per_kg_kobo ? `at ${naira(a.price_per_kg_kobo)} / kg` : ""), kpi("Break-even price", a.break_even_per_kg_kobo == null ? "–" : naira(a.break_even_per_kg_kobo) + " / kg", "carried cost ÷ weight"),
+      a.needed_per_kg_kobo ? kpi("Price per kg for your profit", naira(a.needed_per_kg_kobo) + " / kg", `carried cost + ${a.markup_bp / 100}% ÷ weight`) : null));
     if (a.underwater) parts.push(h("div", { class: "note" }, "This animal has cost more to keep than it would sell for today."));
     if (a.slow_gainer) parts.push(h("div", { class: "note" }, "It has barely gained weight in 4 weeks, but its upkeep keeps adding up."));
     if (a.keep_month) { const k = a.keep_month; parts.push(h("p", { class: "small" }, `Keeping it one more month costs about ${naira(k.cost_kobo)} in upkeep` + (k.expected_gain_kg != null ? ` and adds about ${qtyText(k.expected_gain_kg)} kg (${naira(k.expected_value_kobo)}): ${k.verdict === "keep" ? "worth keeping on current growth" : "consider selling soon"}.` : ". Not enough weights yet to estimate growth."))); }
@@ -140,6 +141,7 @@ async function openProfile(id, done) {
     a.status === "alive" ? h("button", { class: "btn alt", onclick: () => saleDialog(a, close, refresh) }, a.for_sale ? "Hold back from sale" : "Put up for sale") : null,
     a.status === "alive" ? h("button", { class: "btn alt", onclick: () => weighDialog(a, refresh) }, "Weigh") : null,
     a.status === "alive" ? h("button", { class: "btn alt", onclick: async () => { if (confirm(`Mark ${a.tag} as died? This cannot be undone.`)) { if (await attempt(() => post(`/api/animals/${a.id}/died`))) { close(); if (done) done(); } } } }, "Died") : null,
+    FC.me.role === "owner" && a.status !== "sold" ? h("button", { class: "btn alt", onclick: () => { close(); deleteDialog(a.tag, `/api/animals/${a.id}/delete`, () => { if (done) done(); }); } }, "Delete profile") : null,
     h("button", { class: "btn", onclick: () => { close(); if (done) done(); } }, "Close")]);
 }
 function correctDialog(e, refresh) {

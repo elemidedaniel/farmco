@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from . import farm, herd as herd_svc
 from .api import _missing, _range
 from .models import Batch, Department, Expense, Product, User
-from .security import current_user, get_db, is_manager, require_manager
+from .security import current_user, get_db, is_manager, require, require_manager
 
 router = APIRouter(prefix="/api")
 FROM = Query(None, alias="from")
@@ -109,6 +109,18 @@ def for_sale(batch_id: int, data: SaleFlagIn, user: User = Depends(require_manag
     farm.set_for_sale(db, b, data.for_sale)
     db.commit()
     return farm.summary(db, b, herd_svc.Herd(db))
+
+
+class DeleteIn(BaseModel):
+    reason: str
+
+
+@router.post("/batches/{batch_id}/delete")
+def delete_batch(batch_id: int, data: DeleteIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)) -> dict:
+    b = db.get(Batch, batch_id) or _missing("Batch")
+    farm.delete_batch(db, user, b, data.reason)
+    db.commit()
+    return {"deleted": b.serial}
 
 
 @router.get("/batches/{batch_id}/daily")

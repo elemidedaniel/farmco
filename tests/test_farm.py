@@ -108,3 +108,54 @@ def test_livestock_stock_is_counted_in_heads(staff, livestock):
     assert r.status_code == 200
     row = [x for x in m.get("/api/stock").json() if x["name"] == "Cow"][0]
     assert row["base_unit"] == "head" and row["on_hand"] == 1 and row["on_farm"] == 1
+
+
+def test_only_the_owner_can_delete_and_a_record_is_kept(staff, livestock):
+    o, m = staff["owner"], staff["manager"]
+    today = clock.local_today().isoformat()
+    cow = livestock["Cow"]
+    a = m.post("/api/animals", json={"product_id": cow["id"], "sex": "male", "source": "bought", "acquired_on": today, "purchase_cost_kobo": 5000000, "weight_kg": 200}).json()
+    m.post(f"/api/animals/{a['id']}/health", json={"recorded_on": today, "problem": "Worms", "cost_kobo": 100000})
+    assert m.post(f"/api/animals/{a['id']}/delete", json={"reason": "entered by mistake"}).status_code == 403
+    assert o.post(f"/api/animals/{a['id']}/delete", json={"reason": "x"}).status_code == 400
+    assert o.post(f"/api/animals/{a['id']}/delete", json={"reason": "entered by mistake"}).status_code == 200
+    assert m.get("/api/animals").json() == [] and m.get("/api/animals/lookup?q=COW").json() == []
+    assert m.get("/api/deleted").status_code == 403
+    rec = o.get("/api/deleted").json()
+    assert len(rec) == 1 and rec[0]["serial"] == "COW-0001" and rec[0]["snapshot"]["purchase_cost_kobo"] == 5000000 and rec[0]["by"] == "Ada Owner"
+    assert m.get("/api/expenses").json()["total_kobo"] == 0                  # its medicine cost was cancelled with it
+    nxt = m.post("/api/animals", json={"product_id": cow["id"], "sex": "male", "source": "bought", "acquired_on": today}).json()
+    assert nxt["tag"] == "COW-0002"                                            # a deleted serial number is never reused
+    # a sold animal is history and cannot be deleted
+    o.put(f"/api/products/{cow['id']}/price", json={"price_kobo": 250000})
+    kg = 100
+    assert staff["tola"].post("/api/orders", json={"items": [{"product_id": cow["id"], "quantity": kg, "animal_id": nxt["id"]}], "payments": [{"method": "cash", "amount_kobo": 25000000}]}).status_code == 200
+    assert o.post(f"/api/animals/{nxt['id']}/delete", json={"reason": "wrong entry"}).status_code == 400
+
+
+def test_deleting_a_batch_keeps_a_record_and_closed_batches_cannot_be_deleted(staff):
+    o, m = staff["owner"], staff["manager"]
+    start = (clock.local_today() - timedelta(days=3)).isoformat()
+    b = m.post("/api/batches", json={"kind": "broiler", "started_on": start, "start_count": 50, "chicks_cost_kobo": 1000000}).json()
+    assert m.post(f"/api/batches/{b['id']}/delete", json={"reason": "typed twice"}).status_code == 403
+    assert o.post(f"/api/batches/{b['id']}/delete", json={"reason": "typed twice"}).status_code == 200
+    assert m.get("/api/batches").json() == [] and o.get("/api/deleted").json()[0]["serial"] == "BRL-0001"
+    c = m.post("/api/batches", json={"kind": "broiler", "started_on": start, "start_count": 50}).json()
+    assert c["serial"] == "BRL-0002"
+    m.post(f"/api/batches/{c['id']}/close", json={"weight_kg": 100})
+    assert o.post(f"/api/batches/{c['id']}/delete", json={"reason": "typed twice"}).status_code == 400
+
+
+def test_a_deleted_animals_share_is_not_given_to_the_others(staff, livestock):
+    m, o = staff["manager"], staff["owner"]
+    today = clock.local_today()
+    cow = livestock["Cow"]
+    ids = []
+    for _ in range(2):
+        ids.append(m.post("/api/animals", json={"product_id": cow["id"], "sex": "male", "source": "bought", "acquired_on": (today - timedelta(days=70)).isoformat(),
+                                                "purchase_cost_kobo": 100000, "weight_kg": 200}).json()["id"])
+    dept = [d for d in m.get("/api/departments").json() if d["product_id"] == cow["id"]][0]["id"]
+    m.post("/api/expenses", json={"spent_on": (today - timedelta(days=45)).isoformat(), "category": "feed", "amount_kobo": 1000000, "department_id": dept})
+    before = m.get(f"/api/animals/{ids[1]}").json()["upkeep_kobo"]
+    assert o.post(f"/api/animals/{ids[0]}/delete", json={"reason": "wrong entry"}).status_code == 200
+    assert m.get(f"/api/animals/{ids[1]}").json()["upkeep_kobo"] == before          # unchanged: the other animal does not pick up the deleted one's past share

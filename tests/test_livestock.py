@@ -28,7 +28,8 @@ def weigh(client, a, kg, on):
 
 
 def asking(client, a):
-    return client.get(f"/api/animals/lookup?q={a['tag']}").json()[0]["asking_price_kobo"]
+    """What the manager's profit % says this animal should sell for (advice only: the counter charges price per kg x weight)."""
+    return client.get(f"/api/animals/{a['id']}").json()["asking_price_kobo"]
 
 
 def by_weight(m, prod, markup=0):
@@ -39,7 +40,7 @@ def by_weight(m, prod, markup=0):
 def sale(client, prod, a, kg):
     """Sell one animal the way the counter does: the price is whatever the animal's tag card shows."""
     card = client.get(f"/api/animals/lookup?q={a['tag']}").json()[0]
-    total = card["asking_price_kobo"] if card["price_method"] == "cost" else (card["price_per_kg_kobo"] * round(kg * 1000) + 500) // 1000
+    total = (card["price_per_kg_kobo"] * round(kg * 1000) + 500) // 1000
     return client.post("/api/orders", json={"items": [{"product_id": prod["id"], "quantity": kg, "animal_id": a["id"]}], "payments": [{"method": "cash", "amount_kobo": total}]})
 
 
@@ -78,7 +79,7 @@ def test_who_can_see_what(app, staff, livestock, monkeypatch):
     assert t.get("/api/animals").status_code == 403 and t.get(f"/api/animals/{a['id']}").status_code == 403
     assert t.get("/api/herd/costs").status_code == 403 and t.get("/api/herd/signals").status_code == 403
     card = t.get("/api/animals/lookup?q=cow-0001").json()[0]
-    assert card["tag"] == "COW-0001" and card["latest_weight"] == 250 and card["price_method"] == "cost" and card["asking_price_kobo"] == 2000000 and card["price_per_kg_kobo"] is None
+    assert card["tag"] == "COW-0001" and card["latest_weight"] == 250 and card["price_per_kg_kobo"] == 250000 and card["estimated_price_kobo"] == 62500000 and "asking_price_kobo" not in card
     for secret in ("carried_cost_kobo", "purchase_cost_kobo", "upkeep_kobo", "health", "profit", "break_even_per_kg_kobo", "start_value_kobo", "markup"):
         assert not any(secret in k for k in card), secret
     assert t.get("/api/animals/lookup?q=zzz").json() == []
@@ -206,7 +207,7 @@ def test_a_late_arrival_pays_only_for_the_days_it_was_here_and_shares_add_up_exa
     assert ua > ub * 4 and abs(ub - m.get(f"/api/animals/{c['id']}").json()["upkeep_kobo"]) <= 1      # 30 days x 300kg vs 15 days x 100kg
 
 
-def test_upkeep_keeps_adding_up_for_an_animal_that_stays_for_years_and_unsold_females_are_visible(app, staff, livestock, monkeypatch):
+def test_upkeep_keeps_adding_up_for_an_animal_that_stays_for_years_and_females_not_for_sale_carry_none(app, staff, livestock, monkeypatch):
     setup_day(app, monkeypatch)
     m, cow = staff["manager"], livestock["Cow"]
     freeze(monkeypatch, "2027-12-02T12:00:00")
@@ -217,11 +218,12 @@ def test_upkeep_keeps_adding_up_for_an_animal_that_stays_for_years_and_unsold_fe
     for ym in ("2026-12-15", "2027-06-15", "2027-11-15"):
         pool(m, cow, 60000, ym)
     s = m.get(f"/api/animals/{steer['id']}").json(); d = m.get(f"/api/animals/{dam['id']}").json()
-    assert s["upkeep_kobo"] + d["upkeep_kobo"] == 3 * 6000000
-    assert d["upkeep_kobo"] == 2 * s["upkeep_kobo"]                    # twice the weight, twice the share, in every month
+    assert s["upkeep_kobo"] == 3 * 6000000 and d["upkeep_kobo"] == 0   # feed and other costs go only on animals that are for sale: the dam (not for sale) carries none
+    assert d["carried_cost_kobo"] == d["start_value_kobo"]
     ov = m.get(f"/api/herd/costs?product_id={cow['id']}").json()["overview"]
-    assert ov["to_animals_not_for_sale_kobo"] == d["upkeep_kobo"] and ov["to_animals_for_sale_kobo"] == s["upkeep_kobo"]
-    assert ov["break_even_per_kg_with_unsold_upkeep_kobo"] > ov["break_even_per_kg_for_sale_kobo"]      # the dam's feed is not hidden
+    assert ov["to_animals_not_for_sale_kobo"] == 0 and ov["to_animals_for_sale_kobo"] == s["upkeep_kobo"]
+    # once she is put up for sale she starts carrying a share, from that day on
+    assert m.post(f"/api/animals/{dam['id']}/for-sale", json={"for_sale": True, "reason": "culling"}).status_code == 200
 
 
 def test_pool_money_with_no_animals_is_reported_not_lost(app, staff, livestock, monkeypatch):
@@ -294,10 +296,10 @@ def test_phase2_database_upgrades_and_old_animals_become_bought_males(tmp_path):
     goat = [p for p in c.get("/api/products").json() if p["name"] == "Goat"][0]
     assert c.post("/api/orders", json={"items": [{"product_id": goat["id"], "quantity": 20}], "payments": [{"method": "cash", "amount_kobo": 7000000}]}).status_code == 400   # tag now required
     card = c.get("/api/animals/lookup?q=G-01").json()[0]
-    assert card["price_method"] == "cost" and card["asking_price_kobo"] == 6000000                       # bought at N60,000, nothing spent since, no profit % set yet
-    ok = c.post("/api/orders", json={"items": [{"product_id": goat["id"], "quantity": 20, "animal_id": a["id"]}], "payments": [{"method": "cash", "amount_kobo": 6000000}]})
+    assert c.get(f"/api/animals/{a['id']}").json()["asking_price_kobo"] == 6000000                      # bought at N60,000, nothing spent since, no profit % set yet: advice only
+    ok = c.post("/api/orders", json={"items": [{"product_id": goat["id"], "quantity": 20, "animal_id": a["id"]}], "payments": [{"method": "cash", "amount_kobo": 7000000}]})   # 20 kg x N3,500
     assert ok.status_code == 200, ok.text
-    assert c.get(f"/api/animals/{a['id']}").json()["growth_profit_kobo"] == 0
+    assert c.get(f"/api/animals/{a['id']}").json()["growth_profit_kobo"] == 1000000
 
 
 # ---------------------------------------------------------------- priced from what each animal has cost
@@ -308,14 +310,15 @@ def test_price_is_bought_price_plus_upkeep_plus_own_medical_plus_profit_rounded_
     weigh(m, bull, 300, "2026-11-01")
     pool(m, cow, 300000, "2026-11-15")                                   # the cow herd's November upkeep: N300,000, all of it this one cow's
     assert m.post(f"/api/animals/{bull['id']}/health", json={"recorded_on": "2026-11-10", "problem": "Worms", "treatment": "Dewormer", "cost_kobo": 500000}).status_code == 200
-    assert asking(t, bull) == 50500000                                   # 200,000 + 300,000 + 5,000 = N505,000: no profit set yet
+    assert asking(m, bull) == 50500000                                   # 200,000 + 300,000 + 5,000 = N505,000: no profit set yet
     assert m.patch(f"/api/herd/kinds/{cow['id']}/pricing", json={"method": "cost", "markup_pct": 15}).status_code == 200
-    assert asking(t, bull) == 58080000                                   # +15% = N580,750, rounded UP to the next N100
-    r = sale(t, cow, bull, 301.2)                                        # weighed at the counter: recorded, but the price is the cost-based one
+    assert asking(m, bull) == 58080000                                   # +15% = N580,750, rounded UP to the next N100
+    assert m.get(f"/api/animals/{bull['id']}").json()["needed_per_kg_kobo"] == round(58080000 * 1000 / 300000)    # the price per kg that would give that profit
+    r = sale(t, cow, bull, 301.2)                                        # weighed at the counter: price = N2,500 per kg x 301.2 kg
     assert r.status_code == 200, r.text
-    assert r.json()["total_kobo"] == 58080000 and r.json()["items"][0]["quantity"] == 301.2
+    assert r.json()["total_kobo"] == 75300000 and r.json()["items"][0]["quantity"] == 301.2
     done = m.get(f"/api/animals/{bull['id']}").json()
-    assert done["sold_for_kobo"] == 58080000 and done["carried_cost_kobo"] == 50500000 and done["growth_profit_kobo"] == 7580000
+    assert done["sold_for_kobo"] == 75300000 and done["carried_cost_kobo"] == 50500000 and done["growth_profit_kobo"] == 24800000
     # a wrong amount is refused: the price is the price
     other = animal(m, cow, purchase_cost_kobo=10000000); weigh(m, other, 200, "2026-11-01")
     assert t.post("/api/orders", json={"items": [{"product_id": cow["id"], "quantity": 200, "animal_id": other["id"]}], "payments": [{"method": "cash", "amount_kobo": 100}]}).status_code == 400
@@ -370,6 +373,7 @@ def test_a_new_kind_of_animal_can_be_added_later(app, staff, livestock, monkeypa
     assert {k["name"] for k in t.get("/api/herd/kinds").json()} == {"Cow", "Goat", "Ram", "Pig", "Sheep"}
     ram = animal(m, sheep, purchase_cost_kobo=5000000)
     assert ram["tag"] == "SHE-0001" and ram["for_sale"] is True
+    assert m.put(f"/api/products/{sheep['id']}/price", json={"price_kobo": 300000}).status_code == 200
     pool(m, sheep, 10000, "2026-11-10")
     weigh(m, ram, 50, "2026-11-01")
     assert m.get(f"/api/animals/{ram['id']}").json()["upkeep_kobo"] == 1000000 and m.get(f"/api/animals/{ram['id']}").json()["carried_cost_kobo"] == 6000000

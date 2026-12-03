@@ -61,7 +61,25 @@ def last_day(db: Session, animal: Animal, today: date) -> date:
         return sold_on(db, animal.id) or today
     if animal.status == "died":
         return animal.died_on or today
+    if animal.status == "deleted":
+        return animal.died_on or today        # the day it was deleted
     return today
+
+
+def for_sale_checker(flags: list[tuple[date, bool]], current: bool):
+    """A function day -> was this animal up for sale that day? Built from the log of for-sale changes."""
+    if not flags:
+        return lambda day: current
+    initial = not flags[0][1]
+    def check(day: date) -> bool:
+        state = initial
+        for d, v in flags:
+            if d <= day:
+                state = v
+            else:
+                break
+        return state
+    return check
 
 
 def _month_key(d: date) -> str:
@@ -129,15 +147,22 @@ class Herd:
         # weight-days per animal per month: what has happened so far, and (this month only) the whole month as it will be
         self.wd: dict[str, dict[int, float]] = defaultdict(dict)
         self.wd_full: dict[str, dict[int, float]] = defaultdict(dict)
+        flag_rows: dict[int, list] = defaultdict(list)
+        from .models import AnimalSaleFlag
+        for aid, at, v in db.execute(select(AnimalSaleFlag.animal_id, AnimalSaleFlag.created_at, AnimalSaleFlag.for_sale).order_by(AnimalSaleFlag.id)):
+            flag_rows[aid].append((clock.to_local(at).date(), v))
         for a in animals:
             start, end = self.span[a.id]
             last_w = None
+            on_sale = for_sale_checker(flag_rows.get(a.id, []), a.for_sale)
             for day, w in daily_weights(self.series[a.id], start, min(end, self.today)):
+                if not on_sale(day):
+                    continue          # only animals that are up for sale are charged feed and other shared costs
                 key = _month_key(day)
                 self.wd[key][a.id] = self.wd[key].get(a.id, 0.0) + w / 1000
                 self.wd_full[key][a.id] = self.wd_full[key].get(a.id, 0.0) + w / 1000
                 last_w = w
-            if self.alive[a.id] and last_w and end >= self.today and remaining > 0:
+            if self.alive[a.id] and a.for_sale and last_w and end >= self.today and remaining > 0:
                 self.wd_full[this_month][a.id] = self.wd_full[this_month].get(a.id, 0.0) + remaining * last_w / 1000
         # the same for batches (birds and fish)
         batches = list(db.scalars(select(Batch)))
@@ -331,6 +356,7 @@ def figures(db: Session, animal: Animal, herd: Herd) -> dict:
     kg = latest[1] / 1000
     value = round(per_kg * kg) if per_kg else None
     out["estimated_value_kobo"] = value
+    out["needed_per_kg_kobo"] = round(ask["price_kobo"] * 1000 / latest[1]) if ask["price_kobo"] else None      # price per kg that gives the profit % chosen for this kind
     out["break_even_per_kg_kobo"] = round(carried / kg) if kg else None
     out["underwater"] = bool(value is not None and carried > value)      # it has cost more than its weight is worth at today's price per kg
     rate = herd.rate_per_kg_day(animal.product_id)

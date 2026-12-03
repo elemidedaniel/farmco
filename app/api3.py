@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from . import animals as animals_svc, clock, herd as herd_svc, pricing, production
 from .api import _missing
 from .models import Animal, AnimalHealth, AnimalSaleFlag, Batch, Product, User
-from .security import current_user, get_db, is_manager, require_manager
+from .security import current_user, get_db, is_manager, require, require_manager
 
 router = APIRouter(prefix="/api")
 
@@ -86,7 +86,7 @@ def add_animal(data: AnimalIn, user: User = Depends(require_manager), db: Sessio
 @router.get("/animals")
 def list_animals(status: str | None = None, sex: str | None = None, product_id: int | None = None, for_sale: bool | None = None, q: str = "",
                  user: User = Depends(require_manager), db: Session = Depends(get_db)) -> list[dict]:
-    query = select(Animal).order_by(Animal.status, Animal.tag)
+    query = select(Animal).where(Animal.status != "deleted").order_by(Animal.status, Animal.tag)
     if status:
         query = query.where(Animal.status == status)
     if sex:
@@ -161,6 +161,29 @@ def for_sale(animal_id: int, data: ForSaleIn, user: User = Depends(require_manag
     animals_svc.set_for_sale(db, a, user, data.for_sale, data.reason)
     db.commit()
     return animals_svc.summary(db, a, True)
+
+
+class DeleteIn(BaseModel):
+    reason: str
+
+
+@router.post("/animals/{animal_id}/delete")
+def delete_animal(animal_id: int, data: DeleteIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)) -> dict:
+    a = db.get(Animal, animal_id) or _missing("Animal")
+    animals_svc.delete_animal(db, user, a, data.reason)
+    db.commit()
+    return {"deleted": a.tag}
+
+
+@router.get("/deleted")
+def deleted_records(user: User = Depends(require("owner")), db: Session = Depends(get_db)) -> list[dict]:
+    import json
+
+    from .models import DeletedRecord
+
+    names = {u.id: u.full_name for u in db.scalars(select(User))}
+    return [{"id": r.id, "kind": r.kind, "serial": r.serial, "title": r.title, "reason": r.reason, "by": names.get(r.deleted_by, ""), "deleted_on": r.deleted_on.isoformat(),
+             "snapshot": json.loads(r.snapshot)} for r in db.scalars(select(DeletedRecord).order_by(DeletedRecord.id.desc()))]
 
 
 # ---------------------------------------------------------------- health

@@ -65,9 +65,11 @@ FC.screens.herd = async function (view) {
   const draw = () => {
     clear(bar).append(depts.map((d) => h("button", { class: "chip" + (cur === d.id ? " on" : ""), onclick: () => { cur = d.id; FC._dept = cur; draw(); } }, d.name)),
       h("button", { class: "chip" + (cur === "tag" ? " on" : ""), onclick: () => { cur = "tag"; draw(); } }, "Find by tag"),
+      FC.me.role === "owner" ? h("button", { class: "chip" + (cur === "deleted" ? " on" : ""), onclick: () => { cur = "deleted"; draw(); } }, "Deleted records") : null,
       isManager() ? h("button", { class: "chip alt", onclick: addKind }, "+ New animal kind") : null);
     clear(body);
     if (cur === "tag") return herdLookup(body);
+    if (cur === "deleted") return deletedRecords(body);
     const d = depts.find((x) => x.id === cur);
     if (!d) return;
     if (d.type === "animals") animalDept(body, d);
@@ -185,6 +187,7 @@ function batchCardNew(b, reload) {
     if (m) {
       acts.push(h("button", { class: "btn alt", onclick: () => expenseDialog({ scope: "batch", batch_id: b.id, lock: true, title: `Cost for ${b.serial}` }, reload) }, "+ Add cost"));
       if (b.kind === "layer") acts.push(h("button", { class: "btn alt", onclick: async () => { if (await attempt(() => post(`/api/batches/${b.id}/for-sale`, { for_sale: !b.for_sale }))) reload(); } }, b.for_sale ? "Take off sale" : "Put flock up for sale"));
+      if (FC.me.role === "owner") acts.push(h("button", { class: "btn alt", onclick: () => deleteDialog(b.serial, `/api/batches/${b.id}/delete`, reload) }, "Delete batch"));
       if (b.kind !== "layer" || b.for_sale) acts.push(h("button", { class: "btn", onclick: () => closeDialog(b, reload) }, b.kind === "layer" ? "Sell off flock" : "Close batch"));
     }
     if (b.kind === "layer") acts.push(h("button", { class: "btn alt", onclick: () => deathsDialog(b, reload) }, "Record deaths"));
@@ -226,4 +229,37 @@ function costsGeneral(body, redraw) {
       h("p", { class: "small muted" }, o.note)));
   }
   load();
+}
+
+// ---------------------------------------------------------------- Orders: sales and pre-orders on one page
+(function () {
+  const sales = FC.screens.orders, pre = FC.screens.preorders;
+  FC.screens.orders = function (view) {
+    let cur = FC._ordersTab || "sales";
+    const bar = h("div", { class: "chips" }), body = h("div", {});
+    const draw = () => {
+      clear(bar).append([["sales", "Sales"], ["pre", "Pre-orders"]].map(([id, t]) => h("button", { class: "chip" + (cur === id ? " on" : ""), onclick: () => { cur = id; FC._ordersTab = id; draw(); } }, t)));
+      clear(body);
+      (cur === "sales" ? sales : pre)(body);
+    };
+    view.append(bar, body);
+    draw();
+  };
+})();
+
+// ---------------------------------------------------------------- deleted records (owner)
+function deletedRecords(body) {
+  (async () => {
+    const rows = await attempt(() => get("/api/deleted"));
+    if (!rows) return;
+    body.append(h("p", { class: "muted small" }, "Profiles the owner deleted. They are gone from every list and report; this record is kept."));
+    if (!rows.length) return body.append(h("p", { class: "muted" }, "Nothing has been deleted."));
+    body.append(h("div", { class: "card scroll" }, h("table", {}, h("tr", {}, ["Deleted", "Serial", "What it was", "Reason", "By"].map((t) => h("th", {}, t))),
+      rows.map((r) => h("tr", {}, h("td", {}, fmtWhen(r.deleted_on)), h("td", { class: "bold" }, r.serial), h("td", {}, r.title), h("td", {}, r.reason), h("td", {}, r.by))))));
+  })();
+}
+function deleteDialog(what, url, done) {
+  const reason = h("input", { placeholder: "Why is it being deleted?" });
+  modal(`Delete ${what}`, h("div", {}, h("p", { class: "muted" }, "It disappears from every list and report, and its own costs are cancelled. They are not moved to the farm or to other animals. A record of the deletion is kept. This cannot be undone."), field("Reason", reason)),
+    (close) => [h("button", { class: "btn alt", onclick: close }, "Keep it"), h("button", { class: "btn danger", onclick: async () => { if (await attempt(() => post(url, { reason: reason.value }))) { close(); toast("Deleted. A record was kept."); done(); } } }, "Delete")]);
 }
