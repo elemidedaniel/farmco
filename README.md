@@ -162,3 +162,12 @@ Database: migration 0008 adds `expenses.covers_days`. Your data is kept and a ba
 ## Practice farm (demo)
 
 `start-demo.bat` / `./start-demo.sh` builds and opens a realistic demo farm (4 months of activity, all departments and all kinds of cost) in its own database on port 8001; your real data is never touched. See **DEMO.md** for what is in it and a test tour.
+
+## Credit sales
+
+A manager gives a trusted customer a credit limit (Transactions > Owing). At the till, pick that customer and choose **Pay later** (or take part of the money with Split payment). The Transactions > Owing lists who owes, how old each debt is and who is overdue (setting `credit_due_days`, default 14). Receiving a payment clears the oldest sales first and goes into the till of whoever took it. An overdue customer cannot buy more on credit until they pay. Database migration 0009 runs by itself with the usual pre-upgrade backup.
+
+## Repeating costs and the Today screen
+
+**Costs > Repeating costs:** enter wages, diesel, rent or data once (weekly or monthly). FarmCo records each one as a normal expense on its date, and catches up any dates missed while the computer was off, never twice. Stopping one keeps what was already recorded.
+**Today** (managers and owner) is the day's list: vaccines due for each broiler and layer flock (a common starting schedule; confirm with your vet and tick off what you gave), things from the needs-attention list, pick-ups due, regular orders due, shifts left open, and bills coming in the next 3 days. Migration 0010 adds the two small tables.

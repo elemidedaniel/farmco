@@ -37,7 +37,7 @@ def shift_totals(db: Session, shift: Shift) -> dict:
     rows = db.execute(
         select(Payment.method, func.coalesce(func.sum(Payment.amount_kobo), 0))
         .join(Order, Order.id == Payment.order_id)
-        .where(Order.shift_id == shift.id, Order.status == "completed", Payment.method != "deposit")
+        .where(Payment.shift_id == shift.id, Order.status == "completed", Payment.method != "deposit")
         .group_by(Payment.method)
     ).all()
     for method, amount in rows:
@@ -130,9 +130,10 @@ def build_line(
     return Line(product, qty, price, cost, discount_kobo, line_total(price, qty, discount_kobo), animal_id)
 
 
-def check_payments(payments: list[dict], expected_total: int, allow_deposit: bool = False) -> None:
+def check_payments(payments: list[dict], expected_total: int, allow_deposit: bool = False, db: Session | None = None, customer_id: int | None = None) -> int:
+    """Returns the amount left unpaid. That is only allowed for a customer with a credit limit (see credit.check_credit)."""
     allowed = ORDER_PAYMENT_METHODS if allow_deposit else PAYMENT_METHODS
-    if expected_total > 0 and not payments:
+    if expected_total > 0 and not payments and db is None:
         raise BusinessError("Add a payment. FarmCo does not sell on credit.")
     paid = 0
     for p in payments:
@@ -141,8 +142,15 @@ def check_payments(payments: list[dict], expected_total: int, allow_deposit: boo
         if p["amount_kobo"] <= 0:
             raise BusinessError("Each payment must be more than zero.")
         paid += p["amount_kobo"]
+    if paid > expected_total:
+        raise BusinessError("The payments are more than the total.")
     if paid != expected_total:
-        raise BusinessError("The payments must add up exactly to the total. FarmCo does not sell on credit.")
+        if db is None:
+            raise BusinessError("The payments must add up exactly to the total.")
+        from . import credit
+
+        credit.check_credit(db, customer_id, expected_total - paid)
+    return expected_total - paid
 
 
 def next_number(db: Session, prefix: str, table, now: datetime) -> str:
@@ -207,6 +215,7 @@ def persist_order(
             paid_at=now,
             reference=p.get("reference", "")[:80],
             deposit_id=p.get("deposit_id"),
+            shift_id=shift.id,
         )
         for p in payments
     ]
@@ -239,7 +248,7 @@ def create_counter_order(db: Session, user: User, data: dict) -> tuple[Order, bo
     total = sum(l.total_kobo for l in lines)
     if total <= 0:
         raise BusinessError("The order total must be more than zero.")
-    check_payments(data["payments"], total)
+    check_payments(data["payments"], total, db=db, customer_id=data.get("customer_id"))
     shift = ensure_shift(db, user)
     order = persist_order(
         db,

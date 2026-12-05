@@ -194,7 +194,10 @@ def pnl(db: Session, d1: date, d2: date) -> dict:
     by_batch = [{"batch": k, "amount_kobo": v} for k, v in merged.items()]
     cancel_fees = db.scalar(select(func.coalesce(func.sum(PreorderCharge.amount_kobo), 0)).where(PreorderCharge.kind == "cancel_fee", PreorderCharge.created_at >= start, PreorderCharge.created_at < end)) or 0
     income = ov["revenue_kobo"] + ov["late_fees_kobo"] + cancel_fees
-    return {"cancel_fees_kobo": cancel_fees, **{}, **_pnl_body(d1, d2, ov, income, spent, by_cat, by_batch, unalloc, herd)}
+    from . import credit
+
+    owed = credit.ageing(db)
+    return {"cancel_fees_kobo": cancel_fees, "owed_by_customers_kobo": owed["total_kobo"], "overdue_by_customers_kobo": owed["overdue_kobo"], **_pnl_body(d1, d2, ov, income, spent, by_cat, by_batch, unalloc, herd)}
 
 
 def _pnl_body(d1, d2, ov, income, spent, by_cat, by_batch, unalloc, herd) -> dict:
@@ -202,5 +205,5 @@ def _pnl_body(d1, d2, ov, income, spent, by_cat, by_batch, unalloc, herd) -> dic
         "from": d1.isoformat(), "to": d2.isoformat(), "sales_kobo": ov["revenue_kobo"], "late_fees_kobo": ov["late_fees_kobo"], "income_kobo": income,
         "expenses_kobo": spent, "expenses_by_category_kobo": by_cat, "expenses_by_batch": sorted(by_batch, key=lambda r: r["amount_kobo"], reverse=True),
         "cash_result_kobo": income - spent, "unallocated_overhead_kobo": unalloc, "prepaid_kobo": herd.prepaid_kobo, "margin_gross_profit_kobo": ov["gross_profit_kobo"], "margin_pct": ov["margin_pct"],
-        "note": "Cost view = sales and fees minus the costs that belong to the period (a big purchase counts only for the days it covers). Margin view = sales minus the cost saved on each sale. Unallocated overhead is general cost that no animal or batch could carry.",
+        "note": "Cost view = sales and fees minus the costs that belong to the period (a big purchase counts only for the days it covers). Margin view = sales minus the cost saved on each sale. Sales on credit count as sales when made, even before the money arrives; the owed-by-customers figure shows what is still to collect. Unallocated overhead is general cost that no animal or batch could carry.",
     }

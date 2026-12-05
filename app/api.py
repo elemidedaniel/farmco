@@ -271,7 +271,11 @@ def find_customers(q: str = "", user: User = Depends(current_user), db: Session 
     if q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where(Customer.name.ilike(like) | Customer.phone.ilike(like))
-    return [{"id": c.id, "name": c.name, "phone": c.phone, "segment": c.segment} for c in db.scalars(stmt)]
+    from . import credit
+
+    owing = credit.owing_map(db)
+    return [{"id": c.id, "name": c.name, "phone": c.phone, "segment": c.segment, "credit_limit_kobo": c.credit_limit_kobo,
+             "owing_kobo": owing.get(c.id, {}).get("owing_kobo", 0)} for c in db.scalars(stmt)]
 
 
 @router.post("/customers")

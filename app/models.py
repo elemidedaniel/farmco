@@ -133,6 +133,7 @@ class Customer(Base):
     name: Mapped[str] = mapped_column(String(80))
     phone: Mapped[str] = mapped_column(String(30), default="")
     segment: Mapped[str] = mapped_column(String(20), default="walk-in")
+    credit_limit_kobo: Mapped[int] = mapped_column(Integer, default=0)   # 0 = no credit; the most this customer may owe at once
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
@@ -199,6 +200,7 @@ class Payment(Base):
     paid_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     reference: Mapped[str] = mapped_column(String(80), default="")
     deposit_id: Mapped[int | None] = mapped_column(ForeignKey("deposits.id"), nullable=True)
+    shift_id: Mapped[int | None] = mapped_column(ForeignKey("shifts.id"), nullable=True)   # the till that took the money (later payments differ from the sale's shift)
     order: Mapped[Order] = relationship(back_populates="payments")
 
 
@@ -562,3 +564,30 @@ class DeletedRecord(Base):
     deleted_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     deleted_on: Mapped[date] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class Recurring(Base):
+    """A cost that repeats (wages, diesel, rent). FarmCo adds the expense itself on each due date."""
+
+    __tablename__ = "recurring_expenses"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    label: Mapped[str] = mapped_column(String(80))
+    category: Mapped[str] = mapped_column(String(20))
+    amount_kobo: Mapped[int] = mapped_column(Integer)
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), nullable=True)   # none = general farm cost
+    supplier: Mapped[str] = mapped_column(String(80), default="")
+    frequency: Mapped[str] = mapped_column(String(8))          # weekly | monthly
+    next_due: Mapped[date] = mapped_column(Date)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class TodoDone(Base):
+    """A reminder someone ticked off (a vaccination given, say)."""
+
+    __tablename__ = "todo_done"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(80), unique=True)
+    done_on: Mapped[date] = mapped_column(Date)
+    done_by: Mapped[int] = mapped_column(ForeignKey("users.id"))

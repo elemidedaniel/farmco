@@ -235,7 +235,7 @@ function sampleDialog2(b, reload) {
 
 // ---------------------------------------------------------------- Costs
 FC.screens.costs = function (view) {
-  tabsView(view, "Costs", [["general", "General farm costs", costsGeneral], ["pnl", "Profit by department", costsPnl], ["expenses", "All expenses", costsExpenses]]);
+  tabsView(view, "Costs", [["general", "General farm costs", costsGeneral], ["repeat", "Repeating costs", costsRepeating], ["pnl", "Profit by department", costsPnl], ["expenses", "All expenses", costsExpenses]]);
 };
 
 function costsGeneral(body, redraw) {
@@ -312,22 +312,6 @@ function costsPnl(body) {
   }
   load();
 }
-
-// ---------------------------------------------------------------- Orders: sales and pre-orders on one page
-(function () {
-  const sales = FC.screens.orders, pre = FC.screens.preorders;
-  FC.screens.orders = function (view) {
-    let cur = FC._ordersTab || "sales";
-    const bar = h("div", { class: "chips" }), body = h("div", {});
-    const draw = () => {
-      clear(bar).append([["sales", "Sales"], ["pre", "Pre-orders"]].map(([id, t]) => h("button", { class: "chip" + (cur === id ? " on" : ""), onclick: () => { cur = id; FC._ordersTab = id; draw(); } }, t)));
-      clear(body);
-      (cur === "sales" ? sales : pre)(body);
-    };
-    view.append(bar, body);
-    draw();
-  };
-})();
 
 // ---------------------------------------------------------------- deleted records (owner)
 function deletedRecords(body) {

@@ -67,6 +67,8 @@ def order_out(o: Order, show_cost: bool = False) -> dict:
         "note": o.note,
         "items": items,
         "payments": [{"method": p.method, "amount_kobo": p.amount_kobo} for p in o.payments],
+        "paid_kobo": sum(p.amount_kobo for p in o.payments),
+        "owing_kobo": max(o.total_kobo - sum(p.amount_kobo for p in o.payments), 0) if o.status == "completed" else 0,
     }
 
 

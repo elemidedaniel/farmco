@@ -280,10 +280,11 @@ def daily_close(db: Session, day: date) -> dict:
     )
     done = [o for o in orders if o.status == "completed"]
     money_in = defaultdict(int)
-    for o in done:
-        for p in o.payments:
-            if p.method != "deposit":
-                money_in[p.method] += p.amount_kobo
+    for method, amount in db.execute(
+        select(Payment.method, func.sum(Payment.amount_kobo)).join(Order, Order.id == Payment.order_id)
+        .where(Order.status == "completed", Payment.method != "deposit", Payment.paid_at >= start, Payment.paid_at < end).group_by(Payment.method)
+    ):
+        money_in[method] += amount
     deposits_taken = defaultdict(int)
     for d in db.scalars(select(Deposit).where(Deposit.paid_at >= start, Deposit.paid_at < end)):
         deposits_taken[d.method] += d.amount_kobo
@@ -310,6 +311,7 @@ def daily_close(db: Session, day: date) -> dict:
         "orders": len(done),
         "voided": len(orders) - len(done),
         "sales_kobo": sum(o.total_kobo for o in done),
+        "credit_given_kobo": sum(o.total_kobo - sum(p.amount_kobo for p in o.payments if p.paid_at < end) for o in done),
         "items_revenue_kobo": sum(o.subtotal_kobo for o in done),
         "late_fees_kobo": sum(o.late_fee_kobo for o in done),
         "gross_profit_kobo": profit,

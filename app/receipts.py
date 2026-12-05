@@ -54,13 +54,15 @@ def order_receipt(db: Session, o: Order, autoprint: bool = False) -> str:
         f"<tr><td>{'Deposit applied' if p.method == 'deposit' else escape(p.method.upper())}</td><td class='r'>{naira(p.amount_kobo)}</td></tr>"
         for p in o.payments
     )
+    owing = o.total_kobo - sum(p.amount_kobo for p in o.payments) if o.status == "completed" else 0
+    owe_row = f"<tr><td class='big'>STILL OWING</td><td class='r big'>{naira(owing)}</td></tr>" if owing > 0 else ""
     fee = f"<tr><td>Late pickup fee</td><td class='r'>{naira(o.late_fee_kobo)}</td></tr>" if o.late_fee_kobo else ""
     void = "<div class='c big'>*** VOID ***</div>" if o.status == "void" else ""
     cust = f"<div>Customer: {escape(o.customer.name)}</div>" if o.customer else ""
     body = (
         f"{_head(db)}<hr>{void}<div>Receipt {escape(o.number)}</div><div>{_when(o.created_at)}</div>"
         f"<div>Served by: {escape(o.cashier.full_name)}</div>{cust}<hr><table>{rows}</table><hr>"
-        f"<table>{fee}<tr><td class='big'>TOTAL</td><td class='r big'>{naira(o.total_kobo)}</td></tr>{pays}</table>"
+        f"<table>{fee}<tr><td class='big'>TOTAL</td><td class='r big'>{naira(o.total_kobo)}</td></tr>{pays}{owe_row}</table>"
         f"<hr><div class='c small'>{escape(get_setting(db, 'receipt_footer'))}</div>"
     )
     return _page(f"Receipt {o.number}", body, autoprint)

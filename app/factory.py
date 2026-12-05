@@ -15,6 +15,8 @@ from .api import receipt_router, router
 from .api2 import router as router2
 from .api3 import router as router3
 from .api4 import router as router4
+from .api5 import router as router5
+from .api6 import router as router6
 from .db import ROOT, default_url, make_engine, make_sessionmaker, run_migrations
 from .errors import BusinessError
 
@@ -109,6 +111,8 @@ def create_app(database_url: str | None = None, backup_dir: Path | None = None, 
     app.include_router(router4)   # batches and departments (before router2)
     app.include_router(router3)   # before router2 so /animals/lookup is not read as /animals/{id}
     app.include_router(router2)
+    app.include_router(router5)
+    app.include_router(router6)
     app.include_router(receipt_router)
     class _Fresh(StaticFiles):
         """Always ask the server whether a script changed, so an upgrade is never run with old cached screens."""

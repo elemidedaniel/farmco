@@ -32,6 +32,19 @@ The demo covers the last 120 days up to today, entered day by day through FarmCo
 - **One lump cost left unspread on purpose:** ₦900,000 bulk feed in the "All expenses" tab. Click its "Counted over" cell and spread it over 2 months, then watch the department costs change.
 - Change a sharing rule as owner (bottom of General farm costs) and watch each department's share move.
 
+## Credit sales (new)
+
+Five trusted customers can buy now and pay later: Hotel Royale (limit ₦600,000), Mama Joy Catering (₦400,000), Bola's Kitchen (₦300,000), Iya Basira (₦200,000) and Kemi Bakery (₦150,000).
+- **Transactions > Owing:** what is owed, how old it is, who is overdue, and a Receive payment button. Click a name for the full statement.
+- **Bola's Kitchen** stopped paying, so it is overdue (flagged on Reports and blocked from more credit until it pays). Iya Basira pays in two parts.
+- **At the till:** pick a credit customer, choose **Pay later** (or Split payment to take part now). A customer with no limit, or an overdue debt, is refused with the reason.
+- **Insights > Profit and loss** shows how much customers still owe; the daily close shows money received on the day it came in, not the day of the sale.
+
+## Today and repeating costs (new)
+
+- **Today (manager and owner home screen):** vaccines due by flock age (tick Done), overdue debts, weighings, late pre-orders, regular orders due, pick-ups tomorrow and shifts left open. Demo: BRL-0003's Newcastle booster is 13 days late.
+- **Costs > Repeating costs:** "Generator diesel" (weekly) and "Internet and phone data" (monthly) were entered once on day 12 and FarmCo recorded every date since. They show in All expenses as "(repeating)". Add your own with + Repeating cost.
+
 ## A quick tour
 
 1. **Reports:** needs-attention list, best sellers, slow movers, month-by-month, busiest days and hours, today's close with two cashiers' shifts (one shift is left open on purpose).

@@ -93,6 +93,12 @@ class Demo:
                                  ("Sisi Eko Foods", "08031110009", "reseller"), ("Dr Ngozi Eze", "08031110010", "regular"), ("Mr Peters", "08031110011", "walk-in"), ("Kemi Bakery", "08031110012", "restaurant"),
                                  ("Chief Okoro", "08031110013", "regular"), ("Auntie Ngozi Market", "08031110014", "reseller")):
             self.customers[name] = self.call("manager", "post", "/api/customers", {"name": name, "phone": phone, "segment": seg})["id"]
+        # customers trusted to pay later (credit limits in naira); Bola's Kitchen stops paying after day 85 so an overdue debt shows
+        self.limits = {"Mama Joy Catering": 400000, "Hotel Royale": 600000, "Bola's Kitchen": 300000, "Kemi Bakery": 150000, "Iya Basira": 200000}
+        for name, lim in self.limits.items():
+            self.call("manager", "put", f"/api/customers/{self.customers[name]}/credit", {"credit_limit_kobo": naira(lim)})
+        self.credit_ids = {self.customers[n]: n for n in self.limits}
+        self.owing, self.since = {}, {}
         self.restaurants = [self.customers[n] for n in ("Mama Joy Catering", "Bola's Kitchen", "Hotel Royale", "Kemi Bakery")]
         self.regulars = [self.customers[n] for n in ("Alhaji Musa", "Mrs Chinwe Obi", "Pastor Ade", "Mr Tunde Balogun", "Dr Ngozi Eze", "Chief Okoro")]
         self.resellers = [self.customers[n] for n in ("Iya Basira", "Sisi Eko Foods", "Auntie Ngozi Market")]
@@ -337,6 +343,11 @@ class Demo:
             self.set_price("Catfish", 4000, "Fish is scarce")
         if i == 60:
             self.set_price("Chicken - Dressed", 4500, "Feed prices went up")
+        if i == 12:     # costs that repeat: entered once, then recorded by FarmCo on their dates
+            self.call("manager", "post", "/api/recurring", {"label": "Internet and phone data", "category": "utilities", "amount_kobo": naira(9000), "frequency": "monthly", "first_due": self.day.isoformat()})
+            self.call("manager", "post", "/api/recurring", {"label": "Generator diesel", "category": "utilities", "amount_kobo": naira(16000), "frequency": "weekly", "first_due": self.day.isoformat()})
+        if i > 12 and i % 5 == 0:
+            self.call("manager", "get", "/api/recurring")
         if i == 90:
             self.set_price("Eggs - Min", 170, "Egg prices rising before Christmas"); self.set_price("Eggs - Max", 220, "Egg prices rising before Christmas")
         if i == 100:
@@ -427,10 +438,27 @@ class Demo:
         body = {"items": items, "payments": self.pay(total), **extra}
         if customer:
             body["customer_id"] = customer
+            unpaid = 0
+            if customer in self.credit_ids and not lines[0][2:] and self.rng.random() < 0.55:
+                since = self.since.get(customer)
+                ok = (since is None or (self.day - since).days <= 12) and self.owing.get(customer, 0) + total <= naira(self.limits[self.credit_ids[customer]])
+                if ok:
+                    if self.rng.random() < 0.3:        # a part-payment up front
+                        body["payments"] = [{"method": "transfer", "amount_kobo": total // 3}]
+                        unpaid = total - total // 3
+                    else:
+                        body["payments"] = []
+                        unpaid = total
+        else:
+            unpaid = 0
         hour = self.rng.choices(range(7, 20), weights=[3, 6, 8, 7, 6, 8, 7, 5, 5, 6, 7, 5, 2])[0]      # shops are busy mid-morning and late afternoon
         self.set_time(self.day, hour=hour)
         try:
-            return self.call(who, "post", "/api/orders", body)
+            r = self.call(who, "post", "/api/orders", body)
+            if r and unpaid:
+                self.owing[customer] = self.owing.get(customer, 0) + unpaid
+                self.since.setdefault(customer, self.day)
+            return r
         finally:
             self.set_time(self.day, hour=9)
 
@@ -440,8 +468,31 @@ class Demo:
             return self.rng.choice(self.restaurants + self.resellers)
         return self.rng.choice(self.regulars + self.restaurants) if r < 0.4 else None
 
+    def collect_debts(self, i: int, who: str):
+        """Customers settle what they owe, in their own way."""
+        for cid, name in self.credit_ids.items():
+            owed = self.owing.get(cid, 0)
+            if not owed:
+                continue
+            age = (self.day - self.since[cid]).days
+            if name == "Bola's Kitchen" and i > 85:
+                continue                                   # stops paying: stays owing, goes overdue
+            if name == "Hotel Royale" and age < 11:
+                continue
+            if name != "Hotel Royale" and age < self.rng.randint(5, 9):
+                continue
+            pay = owed if name != "Iya Basira" or age > 12 else owed // 2     # Iya Basira pays in two parts
+            self.set_time(self.day, hour=11)
+            r = self.call(who, "post", f"/api/customers/{cid}/payments", {"amount_kobo": pay, "method": self.rng.choice(["cash", "transfer", "transfer"])})
+            self.set_time(self.day, hour=9)
+            if r:
+                self.owing[cid] = r["owing_kobo"]
+                if not r["owing_kobo"]:
+                    self.since.pop(cid, None)
+
     def sales(self, i: int):
         who = "cashier" if (self.day.weekday() % 2 == 0) else "cashier2"
+        self.collect_debts(i, who)
         wk = self.day.weekday()
         busy = 1.5 if wk in (4, 5) else 0.8 if wk == 6 else 1.0
         if 56 <= i <= 60 or i >= 105:
@@ -499,6 +550,7 @@ class Demo:
                 self.call(who, "post", "/api/shifts/close", {"counted_cash_kobo": max(0, counted), "note": ""})
 
     def final_touches(self):
+        self.call("manager", "get", "/api/recurring")
         self.call("manager", "post", "/api/costs/refresh")
         self.set_time(self.today, hour=18)
 

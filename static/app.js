@@ -87,8 +87,9 @@ const badge = (text, kind) => h("span", { class: "badge b-" + kind }, text);
 function openReceipt(kind, id, print = true) { window.open(`/receipt/${kind}/${id}${print ? "?print=1" : ""}`, "_blank", "width=420,height=640"); }
 
 // ---------------------------------------------------------------- payments widget (used by sales and pre-order pickup)
-function paymentWidget(getTotal, onChange) {
+function paymentWidget(getTotal, onChange, getCustomer) {
   const st = { method: "cash", split: false, amounts: { cash: "", transfer: "", pos: "" }, tendered: "" };
+  const canCredit = () => { const c = getCustomer && getCustomer(); return !!(c && c.credit_limit_kobo > 0); };
   const root = h("div", {});
   const methods = ["cash", "transfer", "pos"];
   const label = { cash: "Cash", transfer: "Transfer", pos: "POS" };
@@ -101,7 +102,8 @@ function paymentWidget(getTotal, onChange) {
       h("label", { class: "small", style: "margin:0;display:flex;gap:6px;align-items:center" },
         h("input", { type: "checkbox", checked: st.split, onchange: (e) => { st.split = e.target.checked; draw(); onChange && onChange(); } }), "Split payment")));
     if (!st.split) {
-      root.append(h("div", { class: "pay" }, methods.map((m) => h("button", { type: "button", class: st.method === m ? "on" : "", onclick: () => { st.method = m; draw(); onChange && onChange(); } }, label[m]))));
+      root.append(h("div", { class: "pay" }, [...methods, ...(canCredit() ? ["credit"] : [])].map((m) => h("button", { type: "button", class: st.method === m ? "on" : "", onclick: () => { st.method = m; draw(); onChange && onChange(); } }, m === "credit" ? "Pay later" : label[m]))));
+      if (st.method === "credit") { const c = getCustomer(), room = c.credit_limit_kobo - (c.owing_kobo || 0); root.append(h("div", { class: "note" }, `${c.name} pays later. Owes ${naira(c.owing_kobo || 0)} now; credit limit ${naira(c.credit_limit_kobo)} (room for ${naira(Math.max(room, 0))}). Use Split payment to take a part now.`)); }
       if (st.method === "cash") {
         const change = st.tendered ? toKobo(st.tendered) - total : null;
         root.append(h("div", { class: "row" }, h("label", { style: "margin:0" }, "Cash received"),
@@ -122,13 +124,16 @@ function paymentWidget(getTotal, onChange) {
     payments() {
       const total = getTotal();
       if (total <= 0) return [];
-      if (!st.split) return [{ method: st.method, amount_kobo: total }];
+      if (!st.split) return st.method === "credit" ? [] : [{ method: st.method, amount_kobo: total }];
       return methods.filter((m) => st.amounts[m] && toKobo(st.amounts[m]) > 0).map((m) => ({ method: m, amount_kobo: toKobo(st.amounts[m]) }));
     },
     ready() {
       const total = getTotal();
       if (total <= 0) return true;
-      return this.payments().reduce((s, p) => s + p.amount_kobo, 0) === total;
+      const sum = this.payments().reduce((s, p) => s + p.amount_kobo, 0);
+      if (st.method === "credit" && !st.split) return canCredit();
+      if (st.split && canCredit()) return sum <= total;
+      return sum === total;
     },
   };
 }
@@ -169,7 +174,7 @@ function showSetup() {
 
 // ---------------------------------------------------------------- shell and navigation
 const NAV = [
-  ["sell", "Sell", () => true], ["orders", "Orders", () => true], ["shift", "Shift", () => !isManager()], ["herd", "Herd", () => true],
+  ["sell", "Sell", () => true], ["orders", "Transactions", () => true], ["shift", "Shift", () => !isManager()], ["herd", "Herd", () => true],
   ["reports", "Reports", isManager], ["insights", "Insights", isManager], ["stock", "Stock", isManager], ["costs", "Costs", isManager], ["prices", "Prices", isManager], ["settings", "Settings", isManager],
 ];
 
@@ -196,7 +201,7 @@ async function start() {
   $("#top").hidden = false;
   await loadProducts();
   drawNav();
-  go(FC.current && FC.screens[FC.current] ? FC.current : "sell");
+  go(FC.current && FC.screens[FC.current] ? FC.current : isManager() ? "reports" : "sell");
   if (isManager()) refreshAlertBadge();
 }
 
@@ -217,10 +222,13 @@ async function refreshAlertBadge() {
 }
 
 function go(id) {
-  FC.current = id;
-  for (const b of document.querySelectorAll("#nav button")) b.className = b.dataset.id === id ? "on" : "";
+  if (id === "preorders") { id = "orders"; FC.txTab = "pre"; }
+  if (id === "today") { id = "reports"; FC.rTab = "today"; }
+  FC.current = id === "owing" ? "orders" : id;
+  if (id === "owing") FC.txTab = "owing";
+  for (const b of document.querySelectorAll("#nav button")) b.className = b.dataset.id === (id === "owing" ? "orders" : id) ? "on" : "";
   const view = clear($("#view"));
-  FC.screens[id](view);
+  FC.screens[id === "owing" ? "orders" : id](view);
 }
 
 $("#who").style.cursor = "pointer"; $("#who").title = "Change my PIN"; $("#who").addEventListener("click", () => FC.me && changePinDialog(false));
@@ -239,7 +247,7 @@ FC.screens.sell = function (view) {
   const animalOf = (l) => (l.product.category === "livestock" && l.animal ? (FC.animalsFor[l.product.id] || []).find((x) => x.id === l.animal) : null);
   const lineTotal = (l) => lineKobo(l.product.price_per_sale_unit_kobo, l.qty);
   const total = () => cart.lines.reduce((s, l) => s + lineTotal(l), 0);
-  const pay = paymentWidget(total, () => drawFooter());
+  const pay = paymentWidget(total, () => drawFooter(), () => cart.customer);
   const footer = h("div", {});
   const standingBanner = h("div", {});
   async function loadStanding() {
@@ -315,18 +323,18 @@ FC.screens.sell = function (view) {
   }
   function drawFooter() {
     clear(footer);
-    const custIn = h("input", { placeholder: "Customer name or phone (optional)", value: cart.customer ? cart.customer.name : "", style: "width:100%", oninput: async (e) => {
-      cart.customer = null;
+    const custIn = h("input", { placeholder: "Customer name or phone (needed to sell on credit)", value: cart.customer ? cart.customer.name : "", style: "width:100%", oninput: async (e) => {
+      if (cart.customer) { cart.customer = null; pay.redraw(); }
       const q = e.target.value.trim();
       const list = $(".cust-list", footer);
       clear(list);
       if (q.length < 2) return;
       const found = await attempt(() => get("/api/customers?q=" + encodeURIComponent(q)));
-      (found || []).forEach((c) => list.append(h("div", {}, h("button", { class: "link", onclick: () => { cart.customer = c; custIn.value = c.name; clear(list); } }, `${c.name} ${c.phone}`))));
+      (found || []).forEach((c) => list.append(h("div", {}, h("button", { class: "link", onclick: () => { cart.customer = c; custIn.value = c.name; clear(list); pay.redraw(); drawFooter(); } }, `${c.name} ${c.phone}${c.owing_kobo ? " · owes " + naira(c.owing_kobo) : ""}${c.credit_limit_kobo ? " · credit OK" : ""}`))));
     } });
     footer.append(h("div", { style: "margin-top:10px" }, custIn, h("div", { class: "cust-list small" })),
       h("div", { style: "margin-top:10px" }, h("button", { class: "btn big", disabled: !cart.lines.length || !pay.ready() || cart.lines.some((l) => l.product.category === "livestock" && (!l.animal || !(l.qty > 0))), onclick: submit },
-        cart.lines.length ? (pay.ready() ? `Complete sale · ${naira(total())}` : "Payments must add up to the total") : "Add items first")),
+        cart.lines.length ? (pay.ready() ? (pay.payments().reduce((a, p) => a + p.amount_kobo, 0) < total() ? `Complete sale · ${naira(total())} (${naira(total() - pay.payments().reduce((a, p) => a + p.amount_kobo, 0))} on credit)` : `Complete sale · ${naira(total())}`) : "Payments must add up to the total") : "Add items first")),
       cart.lines.length ? h("div", { class: "row", style: "margin-top:6px" }, h("button", { class: "link", onclick: () => { cart.lines = []; cart.customer = null; cart.standing = null; cart.uuid = uuid(); pay.reset(); drawCart(); } }, "Clear order")) : null);
   }
   async function submit() {
@@ -348,7 +356,8 @@ FC.screens.sell = function (view) {
 };
 
 // ---------------------------------------------------------------- ORDERS
-FC.screens.orders = function (view) {
+FC.sub = {};
+FC.sub.sales = function (view) {
   const day = { v: todayIso() };
   const list = h("div", {});
   async function load() {
@@ -362,12 +371,13 @@ FC.screens.orders = function (view) {
       const detail = h("div", { hidden: true, class: "small" });
       list.append(h("div", { class: "card" },
         h("div", { class: "row", style: "cursor:pointer", onclick: () => (detail.hidden = !detail.hidden) },
-          h("strong", {}, o.number), h("span", { class: "muted" }, fmtWhen(o.created_at)), o.status === "void" ? badge("VOID", "red") : null, o.channel === "preorder" ? badge("Pre-order", "blue") : null,
+          h("strong", {}, o.number), h("span", { class: "muted" }, fmtWhen(o.created_at)), o.status === "void" ? badge("VOID", "red") : null, o.owing_kobo ? badge("Owing " + naira(o.owing_kobo), "red") : null, o.channel === "preorder" ? badge("Pre-order", "blue") : null,
           h("span", { class: "grow" }), h("span", {}, o.cashier), h("strong", {}, naira(o.total_kobo))),
         detail));
       detail.append(h("table", {}, o.items.map((i) => h("tr", {}, h("td", {}, i.product_name), h("td", { class: "n" }, `${qtyText(i.quantity)} ${i.sale_unit}`), h("td", { class: "n" }, naira(i.line_total_kobo)))),
         o.late_fee_kobo ? h("tr", {}, h("td", {}, "Late pickup fee"), h("td", {}), h("td", { class: "n" }, naira(o.late_fee_kobo))) : null),
-        h("p", { class: "muted" }, "Paid: " + o.payments.map((p) => `${p.method} ${naira(p.amount_kobo)}`).join(", ") + (o.customer ? ` · Customer: ${o.customer.name}` : "")),
+        h("p", { class: "muted" }, "Paid: " + (o.payments.map((p) => `${p.method} ${naira(p.amount_kobo)}`).join(", ") || "nothing yet") + (o.customer ? ` · Customer: ${o.customer.name}` : "")),
+        o.owing_kobo ? h("div", { class: "note" }, `Still owing: ${naira(o.owing_kobo)}. Take the payment under Transactions > Owing.`) : null,
         h("div", { class: "row" }, h("button", { class: "btn alt", onclick: () => openReceipt("order", o.id) }, "Print receipt"),
           o.status === "completed" && o.channel !== "preorder" ? h("button", { class: "btn alt", onclick: () => voidDialog(o) }, "Void…") : null));
     }
@@ -382,7 +392,7 @@ FC.screens.orders = function (view) {
         if (r) { close(); toast("Sale voided."); load(); }
       } }, "Void sale")]);
   }
-  const header = h("div", { class: "row" }, h("h1", { class: "grow" }, "Orders"));
+  const header = h("div", { class: "row" }, h("h2", { class: "grow" }, "Sales"));
   if (isManager()) header.append(h("input", { type: "date", value: day.v, onchange: (e) => { day.v = e.target.value || todayIso(); load(); } }));
   else header.append(h("span", { class: "muted" }, "Your sales today"));
   view.append(header, list);

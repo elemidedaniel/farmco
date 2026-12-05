@@ -525,6 +525,12 @@ def attention(db: Session) -> list[dict]:
     """Batch things that need a person today."""
     items = []
     today = clock.local_today()
+    from . import credit
+
+    ag = credit.ageing(db)
+    for c in ag["customers"]:
+        if c["overdue_kobo"]:
+            items.append({"kind": "overdue_debt", "message": f"{c['name']} owes ₦{c['owing_kobo'] / 100:,.2f} and the oldest part is {c['oldest_days']} days old (payment is due after {ag['due_days']} days). Collect it, and sell no more on credit until then."})
     tr = trace_svc.trace(db)
     for b in db.scalars(select(Batch).where(Batch.status == "closed", Batch.kind.in_(("broiler", "fish")))):
         left = sum(r["made"] - r["sold"] - r["lost"] - r["own"] for r in tr.get(b.id, {}).values()) / 1000

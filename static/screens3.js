@@ -11,7 +11,7 @@ const kpi = (label, value, sub) => h("div", { class: "kpi" }, h("div", { class: 
 const monthName = (ym) => { const [y, m] = ym.split("-"); return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m - 1] + " " + y; };
 
 // ---------------------------------------------------------------- REPORTS
-FC.screens.reports = function (view) {
+FC.sub.overview = function (view) {
   const ranges = { today: ["Today", () => [todayIso(), todayIso()]], "7": ["Last 7 days", () => [addDays(todayIso(), -6), todayIso()]], "30": ["Last 30 days", () => [addDays(todayIso(), -29), todayIso()]],
     month: ["This month", () => [todayIso().slice(0, 8) + "01", todayIso()]], "90": ["Last 90 days", () => [addDays(todayIso(), -89), todayIso()]], "365": ["Last 12 months", () => [addDays(todayIso(), -364), todayIso()]] };
   const st = { range: "30", closeDay: todayIso() };
@@ -94,7 +94,7 @@ FC.screens.reports = function (view) {
           h("td", { class: "n" }, s.counted_cash_kobo == null ? "–" : naira(s.counted_cash_kobo)), h("td", { class: "n bold" }, s.variance_kobo == null ? "–" : s.variance_kobo === 0 ? "Exact" : naira(s.variance_kobo))))) : h("p", { class: "muted" }, "No shifts."));
   }
 
-  view.append(h("div", { class: "row" }, h("h1", { class: "grow" }, "Reports"), sel), body);
+  view.append(h("div", { class: "row" }, h("h2", { class: "grow" }, "Sales and money"), sel), body);
   load();
 };
 
