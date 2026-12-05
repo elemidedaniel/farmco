@@ -24,10 +24,12 @@ function insMoney(body) {
     if (!p) return null;
     const cash = p.cash_result_kobo;
     return h("div", {},
-      h("div", { class: "kpis" }, kpi("Money in (sales + late fees)", naira(p.income_kobo)), kpi("Money spent", naira(p.expenses_kobo), "expenses recorded under Costs"),
+      h("div", { class: "kpis" }, kpi("Money in (sales + late fees)", naira(p.income_kobo)), kpi("Costs of the period", naira(p.expenses_kobo), "big purchases counted only for the days they cover"),
         kpi("Cash result", naira(cash), cash >= 0 ? "money in minus money spent" : "spent more than came in"),
         kpi("Profit on what was sold", p.margin_gross_profit_kobo == null ? "Set costs" : naira(p.margin_gross_profit_kobo), p.margin_pct == null ? "" : `${p.margin_pct}% margin`)),
       h("div", { class: "note" }, p.note),
+      p.unallocated_overhead_kobo ? h("div", { class: "note" }, `${naira(p.unallocated_overhead_kobo)} of general farm cost was not carried by any animal or batch (nothing on the farm that month). It is still part of your costs.`) : null,
+      p.prepaid_kobo ? h("div", { class: "note" }, `${naira(p.prepaid_kobo)} is paid in advance and belongs to coming months.`) : null,
       h("div", { class: "card scroll" }, h("h2", {}, "Where the money went"), p.expenses_kobo ? h("table", {},
         h("tr", {}, h("th", {}, "Type"), h("th", { class: "n" }, "Spent")), Object.entries(p.expenses_by_category_kobo).map(([c, v]) => h("tr", {}, h("td", {}, catName(c)), h("td", { class: "n" }, naira(v)))),
         h("tr", {}, h("td", { class: "bold", colspan: 1 }, "By batch"), h("td", {})),

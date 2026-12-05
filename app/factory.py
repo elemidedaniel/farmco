@@ -44,6 +44,27 @@ def _backup_before_upgrade(url: str, backup_root: Path) -> None:
         shutil.copy2(path, backup_root / f"before-upgrade-{row[0]}-{clock.utcnow():%Y%m%d-%H%M%S}.db")
 
 
+def _announce_setup_code(app, url: str) -> None:
+    """Until an owner exists, show a one-time setup code on this computer. Only someone who can see it can create the owner account."""
+    from sqlalchemy import func, select
+
+    from .api import setup_code_for
+    from .models import User
+
+    with app.state.SessionLocal() as db:
+        if db.scalar(select(func.count(User.id))):
+            return
+    code = setup_code_for(app)
+    if url.startswith("sqlite:///") and url != "sqlite:///:memory:" and "pytest" not in os.environ.get("_", "") and not os.getenv("PYTEST_CURRENT_TEST"):
+        path = Path(url.replace("sqlite:///", "", 1)).parent / "setup-code.txt"
+        try:
+            path.write_text(f"FarmCo setup code: {code}\nType this on the setup page to create the owner. It stops working once the owner exists.\n")
+            app.state.setup_code_file = path
+        except OSError:
+            pass
+    print(f"\n  FarmCo first-time setup code:  {code}\n  (also saved in data/setup-code.txt). Type it on the setup page.\n", flush=True)
+
+
 def create_app(database_url: str | None = None, backup_dir: Path | None = None, scheduler: bool | None = None) -> FastAPI:
     load_dotenv()
     url = database_url or default_url()
@@ -56,6 +77,23 @@ def create_app(database_url: str | None = None, backup_dir: Path | None = None, 
     app.state.engine = engine
     app.state.SessionLocal = make_sessionmaker(engine)
     app.state.backup_dir = backup_root
+    _announce_setup_code(app, url)
+
+    @app.middleware("http")
+    async def safety(request: Request, call_next):
+        """Refuse requests that another website made through the owner's browser, and tell the browser to be strict."""
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin and origin.split("://", 1)[-1] != request.headers.get("host", ""):
+                return JSONResponse({"detail": "This request came from another website and was refused."}, status_code=403)
+        response = await call_next(request)
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
     @app.exception_handler(BusinessError)
     async def business_error(_: Request, exc: BusinessError) -> JSONResponse:
@@ -72,7 +110,15 @@ def create_app(database_url: str | None = None, backup_dir: Path | None = None, 
     app.include_router(router3)   # before router2 so /animals/lookup is not read as /animals/{id}
     app.include_router(router2)
     app.include_router(receipt_router)
-    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+    class _Fresh(StaticFiles):
+        """Always ask the server whether a script changed, so an upgrade is never run with old cached screens."""
+
+        async def get_response(self, path, scope):
+            resp = await super().get_response(path, scope)
+            resp.headers["Cache-Control"] = "no-cache"
+            return resp
+
+    app.mount("/static", _Fresh(directory=ROOT / "static"), name="static")
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:

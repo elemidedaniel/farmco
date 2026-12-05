@@ -8,20 +8,32 @@ FC.screens.preorders = function (view) {
   const tabs = h("div", { class: "chips" });
 
   function drawTabs() {
-    clear(tabs).append([["open", "Waiting for pickup"], ["collected", "Collected"]].map(([k, t]) =>
+    clear(tabs).append([["open", "Waiting for pickup"], ["collected", "Collected"], ["cancelled", "Cancelled"]].map(([k, t]) =>
       h("button", { class: "chip" + (st.status === k ? " on" : ""), onclick: () => { st.status = k; drawTabs(); load(); } }, t)));
+  }
+
+  function cancelDialog(p) {
+    const pct = parseFloat((FC.me.preorder_terms.match(/(\d+(?:\.\d+)?)% of your deposit/) || [0, 10])[1]);
+    const fee = Math.round(p.deposit_held_kobo * pct / 100), refund = p.deposit_held_kobo - fee;
+    const reason = h("input", { placeholder: "Why is it being cancelled?" }), method = select([["cash", "Cash"], ["transfer", "Transfer"], ["pos", "POS"]]);
+    modal(`Cancel ${p.number}`, h("div", {}, h("p", {}, p.deposit_held_kobo ? `The customer paid ${naira(p.deposit_held_kobo)} as a deposit. ${pct}% (${naira(fee)}) is kept by the farm as the cancellation fee, and ${naira(refund)} is refunded.` : "No deposit was paid, so nothing is kept or refunded."),
+      field("Reason", reason), refund > 0 ? field("Refund paid by", method) : null),
+      (close) => [h("button", { class: "btn alt", onclick: close }, "Keep it"), h("button", { class: "btn danger", onclick: async () => {
+        const r = await attempt(() => post(`/api/preorders/${p.id}/cancel`, { reason: reason.value, refund_method: method.value }));
+        if (r) { close(); toast(`Cancelled. Kept ${naira(r.fee_kobo)}, refunded ${naira(r.refund_kobo)}.`); load(); }
+      } }, "Cancel pre-order")]);
   }
 
   async function load() {
     const pres = await attempt(() => get("/api/preorders?status=" + st.status));
     clear(list);
     if (!pres) return;
-    if (!pres.length) list.append(h("p", { class: "muted" }, st.status === "open" ? "No pre-orders waiting." : "Nothing collected yet."));
+    if (!pres.length) list.append(h("p", { class: "muted" }, st.status === "open" ? "No pre-orders waiting." : st.status === "cancelled" ? "Nothing cancelled." : "Nothing collected yet."));
     const rules = FC.me.preorder_terms;
     if (st.status === "open") list.append(h("div", { class: "note" }, rules));
     for (const p of pres) {
       const stateBadge = { waiting: badge("Pickup " + fmtWhen(p.pickup_at), "grey"), ready: badge("Ready · held until " + fmtWhen(p.hold_until), "amber"),
-        late: badge(`Late ${p.late_days} day${p.late_days > 1 ? "s" : ""} · fee so far ${naira(p.late_fee_kobo)}`, "red"), collected: badge("Collected", "green") }[p.state];
+        late: badge(`Late ${p.late_days} day${p.late_days > 1 ? "s" : ""} · fee so far ${naira(p.late_fee_kobo)}`, "red"), collected: badge("Collected", "green"), cancelled: badge("Cancelled", "grey") }[p.state];
       const balance = p.estimated_total_kobo - p.deposit_held_kobo;
       list.append(h("div", { class: "card" },
         h("div", { class: "row" }, h("strong", {}, p.number), h("strong", {}, p.customer.name), h("span", { class: "muted" }, p.customer.phone), h("span", { class: "grow" }), stateBadge),
@@ -34,6 +46,7 @@ FC.screens.preorders = function (view) {
           h("button", { class: "btn alt", onclick: () => openReceipt("preorder", p.id) }, "Deposit receipt"),
           p.status === "open" ? h("button", { class: "btn alt", onclick: () => depositDialog(p) }, "Add deposit") : null,
           p.status === "open" ? h("button", { class: "btn", onclick: () => collectDialog(p) }, "Collect…") : null,
+          p.status === "open" && isManager() ? h("button", { class: "btn alt", onclick: () => cancelDialog(p) }, "Cancel pre-order") : null,
           p.order_id ? h("button", { class: "btn alt", onclick: () => openReceipt("order", p.order_id) }, "Sale receipt") : null)));
     }
   }

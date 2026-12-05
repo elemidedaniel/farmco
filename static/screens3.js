@@ -106,10 +106,11 @@ FC.screens.prices = async function (view) {
   async function load() {
     await loadProducts();
     const prods = FC.products;
-    const sugg = {};
-    ((await attempt(() => get("/api/costs/suggestions"))) || []).forEach((r) => { if (r.suggestion) sugg[r.product_id] = r.suggestion; });
+    const cfg = (await attempt(() => get("/api/settings"))) || {};
+    const low = parseFloat(cfg.margin_low_pct || "10"), high = parseFloat(cfg.margin_high_pct || "30");
+    const verdict = (pr, co) => (co > 0 && pr >= co ? (((pr - co) * 100) / co < low ? "low" : ((pr - co) * 100) / co > high ? "high" : "ok") : pr < co ? "loss" : "ok");
     clear(box).append(h("div", { class: "card scroll" }, h("h2", {}, "Prices and costs"),
-      h("p", { class: "small muted" }, "Prices are per kg (or per egg for eggs; a crate is 30 eggs). Costs are what ONE kg (or ONE egg, for eggs) costs the farm to produce: total production cost divided by the kg or eggs produced. Never enter a crate cost here. Cashiers never see costs. A price change applies to new orders only; old orders keep their price."),
+      h("p", { class: "small muted" }, "Costs of eggs, dressed chicken, fish and layer meat update by themselves from your batches and general costs. Prices are per kg (or per egg for eggs; a crate is 30 eggs). Costs are what ONE kg (or ONE egg, for eggs) costs the farm to produce: total production cost divided by the kg or eggs produced. Never enter a crate cost here. Cashiers never see costs. A price change applies to new orders only; old orders keep their price."),
       h("table", {}, h("tr", {}, h("th", {}, "Product"), h("th", {}, "Sold by"), h("th", {}, "Price (naira)"), h("th", { class: "n" }, "Price per sale unit"), h("th", {}, "Cost (naira)"), h("th", {}, "Active"), h("th", {})),
         prods.map((p) => {
           const price = h("input", { type: "number", min: "0", step: "any", style: "width:110px", value: p.price_per_base_kobo != null ? p.price_per_base_kobo / 100 : "", placeholder: "not set", "aria-label": `Price of ${p.name}` });
@@ -124,21 +125,24 @@ FC.screens.prices = async function (view) {
             const perUnit = p.sale_unit === p.base_unit ? "" : ` per ${p.sale_unit}`;
             preview.className = "small " + (gain < 0 ? "bold" : "muted");
             preview.style.color = gain < 0 ? "var(--red)" : "";
-            preview.textContent = (n > 1 ? `Cost ${naira(co * n)} per ${p.sale_unit}. ` : "") + (gain < 0 ? `LOSS of ${naira(-gain)}${perUnit} (${pct}%)` : `Profit ${naira(gain)}${perUnit} (${pct}%)`);
+            const v = verdict(pr, co), over = co > 0 ? Math.round(((pr - co) * 1000) / co) / 10 : 0;
+            const tag = v === "low" ? ` · TOO LOW: only ${over}% over cost (you want at least ${low}%)` : v === "high" ? ` · TOO HIGH: ${over}% over cost (above ${high}%): customers may walk away` : "";
+            if (v === "low" || v === "high") { preview.style.color = "var(--amber, #b26a00)"; preview.className = "small bold"; }
+            preview.textContent = (n > 1 ? `Cost ${naira(co * n)} per ${p.sale_unit}. ` : "") + (gain < 0 ? `LOSS of ${naira(-gain)}${perUnit} (${pct}%)` : `Profit ${naira(gain)}${perUnit} (${pct}%)`) + tag;
           };
           price.addEventListener("input", showPreview); cost.addEventListener("input", showPreview); showPreview();
           return h("tr", { style: p.active ? "" : "opacity:.55" }, h("td", {}, h("strong", {}, p.name), h("div", { class: "small muted" }, p.family + " · " + p.category)),
             h("td", {}, p.base_per_sale_unit > 1 ? `${p.sale_unit} (${p.base_per_sale_unit} ${p.base_unit}s)` : p.sale_unit),
             h("td", {}, price, h("span", { class: "small muted" }, ` per ${p.base_unit}`)), h("td", { class: "n" }, p.price_per_sale_unit_kobo != null ? `${naira(p.price_per_sale_unit_kobo)} / ${p.sale_unit}` : "–"),
-            h("td", {}, cost, h("span", { class: "small muted" }, ` per ${p.base_unit}`), preview,
-              sugg[p.id] && sugg[p.id].cost_per_base_kobo !== p.cost_per_base_kobo ? h("div", { class: "small" }, `From your batches: ${naira(sugg[p.id].cost_per_base_kobo)} per ${p.base_unit} `,
-                h("button", { class: "link", onclick: () => { cost.value = sugg[p.id].cost_per_base_kobo / 100; showPreview(); } }, "Use")) : null), h("td", {}, active),
+            h("td", {}, cost, h("span", { class: "small muted" }, ` per ${p.base_unit}`), preview), h("td", {}, active),
             h("td", {}, h("button", { class: "btn", onclick: async () => {
               const newPrice = price.value === "" ? null : toKobo(price.value);
               const newCost = cost.value === "" ? null : toKobo(cost.value);
               const finalPrice = newPrice != null ? newPrice : p.price_per_base_kobo;
               if (newCost != null && finalPrice != null && newCost > finalPrice &&
                   !confirm(`${p.name}: the cost (${naira(newCost)} per ${p.base_unit}) is higher than the price (${naira(finalPrice)} per ${p.base_unit}). Every sale would be a loss. Is the cost per ${p.base_unit}, not per ${p.sale_unit}? Save anyway?`)) return;
+              const fc = newCost != null ? newCost : p.cost_per_base_kobo, vv = fc && finalPrice ? verdict(finalPrice, fc) : "ok";
+              if ((vv === "low" || vv === "high") && !confirm(`${p.name}: this price is ${vv === "low" ? `too low (under ${low}% over cost)` : `too high (over ${high}% over cost)`}. Save anyway?`)) return;
               if (newPrice && p.price_per_base_kobo && Math.abs(newPrice - p.price_per_base_kobo) * 100 >= 15 * p.price_per_base_kobo &&
                   !confirm(`${p.name}: ${naira(p.price_per_base_kobo)} → ${naira(newPrice)}. That is a big change and the owner will be alerted. Continue?`)) return;
               const ok = await attempt(async () => {
@@ -181,7 +185,7 @@ FC.screens.prices = async function (view) {
 // ---------------------------------------------------------------- SETTINGS (staff, rules, backup)
 FC.screens.settings = function (view) {
   const owner = FC.me.role === "owner";
-  const rules = h("div", {}), staff = h("div", {}), data = h("div", {});
+  const rules = h("div", {}), staff = h("div", {}), activity = h("div", {}), data = h("div", {});
 
   async function loadRules() {
     const s = await attempt(() => get("/api/settings"));
@@ -189,32 +193,50 @@ FC.screens.settings = function (view) {
     const f = {
       business_name: h("input", { value: s.business_name, disabled: !owner }), business_phone: h("input", { value: s.business_phone, disabled: !owner }), receipt_footer: h("input", { value: s.receipt_footer, disabled: !owner }),
       preorder_hold_hours: h("input", { type: "number", min: "0", value: s.preorder_hold_hours, disabled: !owner }), late_fee_pct: h("input", { type: "number", min: "0", step: "0.01", value: s.late_fee_bp / 100, disabled: !owner }),
-      large_price_change_pct: h("input", { type: "number", min: "0", value: s.large_price_change_pct, disabled: !owner }), slow_mover_days: h("input", { type: "number", min: "0", value: s.slow_mover_days, disabled: !owner }) };
+      large_price_change_pct: h("input", { type: "number", min: "0", value: s.large_price_change_pct, disabled: !owner }), slow_mover_days: h("input", { type: "number", min: "0", value: s.slow_mover_days, disabled: !owner }),
+      margin_low_pct: h("input", { type: "number", min: "0", value: s.margin_low_pct, disabled: !owner }), margin_high_pct: h("input", { type: "number", min: "0", value: s.margin_high_pct, disabled: !owner }), cancel_fee: h("input", { type: "number", min: "0", max: "100", value: s.preorder_cancel_fee_pct, disabled: !owner }) };
     clear(rules).append(h("div", { class: "card" }, h("h2", {}, "Shop rules"), owner ? null : h("p", { class: "small muted" }, "Only the owner can change these."),
       h("div", { class: "two" }, field("Farm name", f.business_name), field("Phone on receipts", f.business_phone), field("Receipt footer", f.receipt_footer),
         field("Pre-order hold (hours after pickup time)", f.preorder_hold_hours), field("Late fee per extra day (% of order total)", f.late_fee_pct),
-        field("Alert the owner when a price changes by (%)", f.large_price_change_pct), field("Mark a product “stuck” after (days unsold)", f.slow_mover_days)),
+        field("Alert the owner when a price changes by (%)", f.large_price_change_pct), field("Mark a product “stuck” after (days unsold)", f.slow_mover_days),
+        field("Price alert: “too low” when profit over cost is under (%)", f.margin_low_pct), field("Price alert: “too high” when profit over cost is above (%)", f.margin_high_pct),
+        field("Pre-order cancellation: % of the deposit the farm keeps", f.cancel_fee)),
       owner ? h("button", { class: "btn", style: "margin-top:10px", onclick: async () => {
         const r = await attempt(() => put("/api/settings", { values: { business_name: f.business_name.value, business_phone: f.business_phone.value, receipt_footer: f.receipt_footer.value,
-          preorder_hold_hours: f.preorder_hold_hours.value, late_fee_bp: String(Math.round(parseFloat(f.late_fee_pct.value) * 100)), large_price_change_pct: f.large_price_change_pct.value, slow_mover_days: f.slow_mover_days.value } }));
+          preorder_hold_hours: f.preorder_hold_hours.value, late_fee_bp: String(Math.round(parseFloat(f.late_fee_pct.value) * 100)), large_price_change_pct: f.large_price_change_pct.value, slow_mover_days: f.slow_mover_days.value, margin_low_pct: f.margin_low_pct.value, margin_high_pct: f.margin_high_pct.value, preorder_cancel_fee_pct: f.cancel_fee.value } }));
         if (r) { toast("Settings saved."); FC.me = await get("/api/auth/me"); $("#brand").textContent = FC.me.business_name; }
       } }, "Save rules") : null));
+  }
+
+  function showCode(name, code) {
+    modal("One-time code for " + name, h("div", {}, h("p", {}, "Give them this code now. It is shown only once and stops working after they choose their own PIN."),
+      h("p", { style: "font-size:2rem;font-weight:700;letter-spacing:.15em;text-align:center" }, code)), (close) => [h("button", { class: "btn", onclick: close }, "Done")]);
+  }
+
+  async function loadActivity() {
+    const ev = await attempt(() => get("/api/security/events"));
+    if (!ev) return;
+    const label = { login_ok: "Signed in", login_fail: "Wrong PIN", locked: "Locked out", pin_changed: "Changed PIN", pin_reset: "PIN reset", user_created: "Account created", owner_created: "Owner created", role_changed: "Role changed", account_on: "Account switched on/off", account_off: "Account switched off", setup_fail: "Wrong setup code" };
+    clear(activity).append(h("div", { class: "card scroll" }, h("h2", {}, "Sign-in activity"),
+      h("p", { class: "small muted" }, "Newest first. Several wrong PINs from one name or device means someone is guessing: FarmCo locks them out for a while on its own."),
+      h("table", {}, h("tr", {}, ["When", "What", "Who", "Device", "Note"].map((x) => h("th", {}, x))),
+        ev.slice(0, 40).map((e) => h("tr", {}, h("td", {}, e.at.replace("T", " ")), h("td", {}, label[e.kind] || e.kind), h("td", {}, e.username || e.by), h("td", {}, e.ip), h("td", { class: "small" }, e.detail))))));
   }
 
   async function loadStaff() {
     if (!owner) return;
     const users = await attempt(() => get("/api/users"));
     if (!users) return;
-    const f = { name: h("input"), user: h("input"), role: h("select", {}, ["cashier", "manager", "owner"].map((r) => h("option", { value: r }, r))), pin: h("input", { type: "password" }) };
+    const f = { name: h("input"), user: h("input"), role: h("select", {}, ["cashier", "manager", "owner"].map((r) => h("option", { value: r }, r))) };
     clear(staff).append(h("div", { class: "card scroll" }, h("h2", {}, "Staff"),
       h("table", {}, h("tr", {}, ["Name", "Username", "Role", "Status", ""].map((t) => h("th", {}, t))),
         users.map((u) => h("tr", {}, h("td", {}, u.full_name), h("td", {}, u.username), h("td", {}, u.role), h("td", {}, u.active ? badge("active", "green") : badge("off", "grey")),
-          h("td", {}, h("button", { class: "link", onclick: () => { const p = prompt(`New PIN for ${u.full_name} (4 or more characters):`); if (p) attempt(() => patch(`/api/users/${u.id}`, { pin: p })).then((r) => r && toast("PIN changed.")); } }, "Reset PIN"),
+          h("td", {}, h("button", { class: "link", onclick: async () => { if (!confirm(`Give ${u.full_name} a new one-time code? They will be signed out everywhere.`)) return; const r = await attempt(() => patch(`/api/users/${u.id}`, { reset_pin: true })); if (r && r.temporary_pin) showCode(u.full_name, r.temporary_pin); } }, "Reset PIN"),
             h("button", { class: "link", onclick: async () => { const r = await attempt(() => patch(`/api/users/${u.id}`, { active: !u.active })); if (r) loadStaff(); } }, u.active ? "Switch off" : "Switch on"))))),
-      h("h3", {}, "Add a staff member"), h("div", { class: "two" }, field("Full name", f.name), field("Username (letters, numbers)", f.user), field("Role", f.role), field("PIN (4 or more characters)", f.pin)),
+      h("h3", {}, "Add a staff member"), h("div", { class: "two" }, field("Full name", f.name), field("Username (letters, numbers)", f.user), field("Role", f.role), h("p", { class: "small muted" }, "FarmCo makes a one-time code for them. They must choose their own PIN at first sign-in.")),
       h("button", { class: "btn", style: "margin-top:8px", onclick: async () => {
-        const r = await attempt(() => post("/api/users", { full_name: f.name.value, username: f.user.value, role: f.role.value, pin: f.pin.value }));
-        if (r) { toast(`${r.full_name} added.`); loadStaff(); }
+        const r = await attempt(() => post("/api/users", { full_name: f.name.value, username: f.user.value, role: f.role.value }));
+        if (r) { loadStaff(); if (r.temporary_pin) showCode(r.full_name, r.temporary_pin); }
       } }, "Add staff")));
   }
 
@@ -227,6 +249,8 @@ FC.screens.settings = function (view) {
       h("h3", {}, "Recent backups"), backups && backups.length ? h("table", {}, backups.slice(0, 8).map((b) => h("tr", {}, h("td", {}, b.name), h("td", { class: "n" }, b.size_kb + " KB"), h("td", {}, b.modified)))) : h("p", { class: "muted" }, "No backups yet.")));
   }
 
-  view.append(h("h1", {}, "Settings"), rules, staff, data);
-  loadRules(); loadStaff(); loadData();
+  const shiftBox = h("div", {});
+  view.append(h("h1", {}, "Settings"), h("div", { class: "card" }, h("h2", {}, "Shift"), shiftBox), rules, staff, activity, data);
+  if (FC.screens.shift) FC.screens.shift(shiftBox);
+  loadRules(); loadStaff(); if (owner) loadActivity(); loadData();
 };

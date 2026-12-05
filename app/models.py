@@ -39,7 +39,21 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(10))  # cashier | manager | owner
     pin_hash: Mapped[str] = mapped_column(String(200))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    must_change: Mapped[bool] = mapped_column(Boolean, default=False)      # a temporary PIN: the person must choose their own at first sign-in
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class SecurityEvent(Base):
+    """Sign-ins, failed attempts, new accounts and PIN changes. Also what the lock-out after wrong attempts counts."""
+
+    __tablename__ = "security_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+    kind: Mapped[str] = mapped_column(String(30), index=True)
+    username: Mapped[str] = mapped_column(String(40), default="")
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    detail: Mapped[str] = mapped_column(String(200), default="")
 
 
 class LoginSession(Base):
@@ -49,6 +63,7 @@ class LoginSession(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class Setting(Base):
@@ -448,6 +463,7 @@ class Expense(Base):
     animal_id: Mapped[int | None] = mapped_column(ForeignKey("animals.id"), nullable=True)
     department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), nullable=True)   # a cost of one department (feed for the goats). None + no batch + no animal = general farm cost
     quantity_milli: Mapped[int | None] = mapped_column(Integer, nullable=True)                         # feed in kg x 1000, to work out feed conversion
+    covers_days: Mapped[int | None] = mapped_column(Integer, nullable=True)                            # a lump purchase counted over this many days (feed for 60 days, a pen for 5 years)
     pool: Mapped[str | None] = mapped_column(String(12), nullable=True)   # "herd:<product id>": shared upkeep of one kind of animal ("livestock" = older entries shared by every kind)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)

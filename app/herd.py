@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import clock, pricing
+from . import clock, costrules, pricing, spread
 from .models import Animal, AnimalWeight, Expense, Order, OrderItem
 
 SLOW_GAIN_PCT = 2.0      # less than this % gained in 28 days counts as stalled
@@ -129,7 +129,7 @@ class Herd:
     department. Money spent on one animal or one batch goes straight to it."""
 
     def __init__(self, db: Session, today: date | None = None):
-        from .batches import weight_days
+        from .batches import alive_by_day, weight_days
         from .models import Batch, BatchDeath, BatchSample, Department
 
         self.today = today or clock.local_today()
@@ -147,6 +147,9 @@ class Herd:
         # weight-days per animal per month: what has happened so far, and (this month only) the whole month as it will be
         self.wd: dict[str, dict[int, float]] = defaultdict(dict)
         self.wd_full: dict[str, dict[int, float]] = defaultdict(dict)
+        self.wd_hold: dict[str, dict[int, float]] = defaultdict(dict)          # days an animal was NOT up for sale: its upkeep is shown as its own line
+        self.wd_hold_full: dict[str, dict[int, float]] = defaultdict(dict)
+        heads_full: dict[str, dict[int, float]] = defaultdict(lambda: defaultdict(float))     # month -> department -> animal-days or bird-days
         flag_rows: dict[int, list] = defaultdict(list)
         from .models import AnimalSaleFlag
         for aid, at, v in db.execute(select(AnimalSaleFlag.animal_id, AnimalSaleFlag.created_at, AnimalSaleFlag.for_sale).order_by(AnimalSaleFlag.id)):
@@ -155,15 +158,23 @@ class Herd:
             start, end = self.span[a.id]
             last_w = None
             on_sale = for_sale_checker(flag_rows.get(a.id, []), a.for_sale)
+            adept = self.dept_of_product.get(a.product_id)
             for day, w in daily_weights(self.series[a.id], start, min(end, self.today)):
-                if not on_sale(day):
-                    continue          # only animals that are up for sale are charged feed and other shared costs
                 key = _month_key(day)
-                self.wd[key][a.id] = self.wd[key].get(a.id, 0.0) + w / 1000
-                self.wd_full[key][a.id] = self.wd_full[key].get(a.id, 0.0) + w / 1000
                 last_w = w
-            if self.alive[a.id] and a.for_sale and last_w and end >= self.today and remaining > 0:
-                self.wd_full[this_month][a.id] = self.wd_full[this_month].get(a.id, 0.0) + remaining * last_w / 1000
+                if adept:
+                    heads_full[key][adept] += 1
+                if on_sale(day):
+                    self.wd[key][a.id] = self.wd[key].get(a.id, 0.0) + w / 1000
+                    self.wd_full[key][a.id] = self.wd_full[key].get(a.id, 0.0) + w / 1000
+                else:         # not up for sale: it still eats, but that cost is NOT put on the animal's price; it is reported as upkeep of animals not for sale
+                    self.wd_hold[key][a.id] = self.wd_hold[key].get(a.id, 0.0) + w / 1000
+                    self.wd_hold_full[key][a.id] = self.wd_hold_full[key].get(a.id, 0.0) + w / 1000
+            if self.alive[a.id] and last_w and end >= self.today and remaining > 0:
+                target = self.wd_full if a.for_sale else self.wd_hold_full
+                target[this_month][a.id] = target[this_month].get(a.id, 0.0) + remaining * last_w / 1000
+                if adept:
+                    heads_full[this_month][adept] += remaining
         # the same for batches (birds and fish)
         batches = list(db.scalars(select(Batch)))
         self.batch_dept = {b.id: b.department_id for b in batches}
@@ -187,18 +198,39 @@ class Herd:
             self.batch_last_kg[b.id] = last
             if b.status == "open" and remaining > 0 and last:
                 self.bwd_full[this_month][b.id] = self.bwd_full[this_month].get(b.id, 0.0) + remaining * last
-        # money: general costs, department costs
+            if b.department_id:
+                last_alive = 0
+                for day, n in alive_by_day(b, deaths[b.id], b.started_on, end):
+                    heads_full[_month_key(day)][b.department_id] += n
+                    last_alive = n
+                if b.status == "open" and remaining > 0:
+                    heads_full[this_month][b.department_id] += remaining * last_alive
+        # money: general costs, department costs. A cost that covers many days is counted month by month; months still to come are "prepaid".
+        general_cat: dict[tuple[str, str], int] = defaultdict(int)
         general: dict[str, int] = defaultdict(int)
         direct: dict[tuple[int, str], int] = defaultdict(int)
-        for spent_on, amount, dept, batch, animal in db.execute(select(Expense.spent_on, Expense.amount_kobo, Expense.department_id, Expense.batch_id, Expense.animal_id).where(Expense.voided_at.is_(None))):
+        self.prepaid_kobo = 0
+        for spent_on, amount, dept, batch, animal, cat, covers in db.execute(select(Expense.spent_on, Expense.amount_kobo, Expense.department_id, Expense.batch_id, Expense.animal_id, Expense.category, Expense.covers_days).where(Expense.voided_at.is_(None))):
             if batch or animal:
                 continue
-            if dept:
-                direct[(dept, _month_key(spent_on))] += amount
-            else:
-                general[_month_key(spent_on)] += amount
+            for m1, m2 in spread.months_of(spent_on, covers):
+                key = _month_key(m1)
+                part = spread.recognised(amount, spent_on, covers, m1, m2)
+                if key > this_month:
+                    self.prepaid_kobo += part
+                    continue
+                if dept:
+                    direct[(dept, key)] += part
+                else:
+                    general[key] += part
+                    general_cat[(key, cat)] += part
         dept_weight: dict[str, dict[int, float]] = defaultdict(lambda: defaultdict(float))
         for month, per in self.wd_full.items():
+            for aid, v in per.items():
+                d = self.dept_of_product.get(self.kind_of[aid])
+                if d:
+                    dept_weight[month][d] += v
+        for month, per in self.wd_hold_full.items():
             for aid, v in per.items():
                 d = self.dept_of_product.get(self.kind_of[aid])
                 if d:
@@ -207,16 +239,33 @@ class Herd:
             for bid, v in per.items():
                 if self.batch_dept.get(bid):
                     dept_weight[month][self.batch_dept[bid]] += v
+        self.heads_full = {m: dict(v) for m, v in heads_full.items()}
+        self.unalloc_month: dict[str, int] = defaultdict(int)
+        rules, pct = costrules.load(db)
+        self.rules, self.percent = rules, pct
         self.general_by_month = dict(general)
-        self.general_share: dict[tuple[int, str], int] = {}
+        self.general_share: dict[tuple[int, str], int] = defaultdict(int)
+        self.general_share_cat: dict[tuple[int, str, str], int] = {}
         self.general_unshared = 0
-        for month, total in general.items():
-            w = {d: v for d, v in dept_weight.get(month, {}).items() if v > 0}
+        for (month, cat), total in sorted(general_cat.items()):
+            active = {d: v for d, v in dept_weight.get(month, {}).items() if v > 0}
+            rule = rules.get(cat, "weight")
+            w = active
+            if rule == "heads":
+                w = {d: self.heads_full.get(month, {}).get(d, 0) for d in active}
+            elif rule == "equal":
+                w = {d: 1.0 for d in active}
+            elif rule == "percent":
+                w = {d: pct[d] for d in active if d in pct}
+            w = {d: v for d, v in w.items() if v > 0} or active        # a rule that cannot be applied that month falls back to weight
             if not w:
                 self.general_unshared += total
+                self.unalloc_month[month] += total
                 continue
             for d, share in _allocate(total, w).items():
-                self.general_share[(d, month)] = share
+                self.general_share[(d, month)] += share
+                self.general_share_cat[(d, month, cat)] = share
+        self.general_share = dict(self.general_share)
         self.direct_dept = dict(direct)
         dept_pool: dict[tuple[int, str], int] = defaultdict(int)
         for k, v in direct.items():
@@ -232,25 +281,38 @@ class Herd:
                 pools[(f"herd:{pid_of_dept[d]}", month)] = v
         self.pool_by = dict(pools)
         self.upkeep: dict[int, int] = defaultdict(int)
+        self.held: dict[int, int] = defaultdict(int)            # upkeep of animals while they were not up for sale (not put on the animal)
         self.pending: dict[int, int] = defaultdict(int)
         self.unallocated: dict[str, int] = defaultdict(int)
         self.months = []
         for (key, month), pool in sorted(self.pool_by.items(), key=lambda kv: (kv[0][1], kv[0][0])):
             kind = pool_kind(key)
             eligible = [aid for aid, k in self.kind_of.items() if kind is None or k == kind]
-            actual = {aid: self.wd.get(month, {}).get(aid, 0.0) for aid in eligible}
-            actual = {k: v for k, v in actual.items() if v > 0}
-            full = sum(self.wd_full.get(month, {}).get(aid, 0.0) for aid in eligible)
+            actual: dict = {}
+            for aid in eligible:
+                on, off = self.wd.get(month, {}).get(aid, 0.0), self.wd_hold.get(month, {}).get(aid, 0.0)
+                if on > 0:
+                    actual[(aid, "s")] = on
+                if off > 0:
+                    actual[(aid, "h")] = off
+            full = sum(self.wd_full.get(month, {}).get(aid, 0.0) + self.wd_hold_full.get(month, {}).get(aid, 0.0) for aid in eligible)
             if pool <= 0:
                 continue
             shares, later = self._share(pool, actual, full)
             if shares is None:
                 self.unallocated[key] += pool
+                self.unalloc_month[month] += pool
                 shares, later = {}, 0
-            for aid, share in shares.items():
-                self.upkeep[aid] += share
-            self.months.append({"month": month, "pool_key": key, "pool_kobo": pool, "weight_days": round(full, 1), "animals": len(actual),
-                                "rate_per_kg_day_kobo": (pool / full) if full > 0 else None, "shares": shares, "pending_kobo": later})
+            combined: dict[int, int] = defaultdict(int)
+            for (aid, which), share in shares.items():
+                combined[aid] += share
+                if which == "s":
+                    self.upkeep[aid] += share
+                else:
+                    self.held[aid] += share
+            held_here = sum(v for (aid, which), v in shares.items() if which == "h")
+            self.months.append({"month": month, "pool_key": key, "pool_kobo": pool, "weight_days": round(full, 1), "animals": len(combined),
+                                "rate_per_kg_day_kobo": (pool / full) if full > 0 else None, "shares": dict(combined), "pending_kobo": later, "held_kobo": held_here})
         # batch departments
         self.batch_share: dict[int, int] = defaultdict(int)       # shared costs charged to each batch so far
         self.batch_pending: dict[int, int] = defaultdict(int)
@@ -265,6 +327,7 @@ class Herd:
             shares, later = self._share(pool, actual, full)
             if shares is None:
                 self.batch_unallocated += pool
+                self.unalloc_month[month] += pool
                 continue
             for bid, share in shares.items():
                 self.batch_share[bid] += share
@@ -379,7 +442,7 @@ def figures(db: Session, animal: Animal, herd: Herd) -> dict:
 def overview(db: Session, herd: Herd | None = None, product_id: int | None = None) -> dict:
     """Totals for one kind of animal (or all), including the upkeep of animals that are not for sale."""
     herd = herd or Herd(db)
-    sold = alive_sale = alive_other = carried_for_sale = 0
+    sold = alive_sale = alive_other = carried_for_sale = held_total = 0
     kg_for_sale = 0.0
     q = select(Animal)
     if product_id:
@@ -396,11 +459,12 @@ def overview(db: Session, herd: Herd | None = None, product_id: int | None = Non
                 alive_other += u
         else:
             sold += u
+        held_total += herd.held.get(a.id, 0)
     key = f"herd:{product_id}" if product_id else None
     spent = sum(v for (k, _), v in herd.pool_by.items() if (key is None or k == key))
     legacy = 0
     pending = sum(m["pending_kobo"] for m in herd.months if key is None or m["pool_key"] == key)
-    return {"pool_spent_kobo": spent, "shared_by_all_kobo": legacy, "to_sold_or_dead_kobo": sold, "to_animals_for_sale_kobo": alive_sale, "to_animals_not_for_sale_kobo": alive_other,
+    return {"pool_spent_kobo": spent, "shared_by_all_kobo": legacy, "to_sold_or_dead_kobo": sold, "to_animals_for_sale_kobo": alive_sale, "to_animals_not_for_sale_kobo": alive_other, "held_upkeep_kobo": held_total,
             "still_to_charge_kobo": pending, "unallocated_kobo": sum(v for k, v in herd.unallocated.items() if key is None or k == key), "kg_for_sale": round(kg_for_sale, 1),
             "break_even_per_kg_for_sale_kobo": round(carried_for_sale / kg_for_sale) if kg_for_sale else None,
-            "break_even_per_kg_with_unsold_upkeep_kobo": round((carried_for_sale + alive_other) / kg_for_sale) if kg_for_sale else None}
+            "break_even_per_kg_with_unsold_upkeep_kobo": round((carried_for_sale + held_total) / kg_for_sale) if kg_for_sale else None}

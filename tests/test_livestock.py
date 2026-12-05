@@ -218,10 +218,10 @@ def test_upkeep_keeps_adding_up_for_an_animal_that_stays_for_years_and_females_n
     for ym in ("2026-12-15", "2027-06-15", "2027-11-15"):
         pool(m, cow, 60000, ym)
     s = m.get(f"/api/animals/{steer['id']}").json(); d = m.get(f"/api/animals/{dam['id']}").json()
-    assert s["upkeep_kobo"] == 3 * 6000000 and d["upkeep_kobo"] == 0   # feed and other costs go only on animals that are for sale: the dam (not for sale) carries none
+    assert s["upkeep_kobo"] == 6000000 and d["upkeep_kobo"] == 0   # the steer pays for his own third; the dam (not for sale) carries none on her price
     assert d["carried_cost_kobo"] == d["start_value_kobo"]
     ov = m.get(f"/api/herd/costs?product_id={cow['id']}").json()["overview"]
-    assert ov["to_animals_not_for_sale_kobo"] == 0 and ov["to_animals_for_sale_kobo"] == s["upkeep_kobo"]
+    assert ov["held_upkeep_kobo"] == 12000000 and ov["to_animals_for_sale_kobo"] == s["upkeep_kobo"]     # her two thirds is shown as its own line: upkeep of animals not for sale
     # once she is put up for sale she starts carrying a share, from that day on
     assert m.post(f"/api/animals/{dam['id']}/for-sale", json={"for_sale": True, "reason": "culling"}).status_code == 200
 

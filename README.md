@@ -125,3 +125,40 @@ Still to come (step 2): Orders tab with Pre-orders, Shift moved into Settings, p
 - **At the counter: price = set price per kg x kg on the scale.** The cost-plus-profit figure on an animal's profile is advice (it shows the price per kg that would give your profit %).
 - **Orders and Pre-orders are one page** (two tabs).
 - **Only the owner can delete** an animal profile (not a sold one) or an unused batch. Its own costs are cancelled, its share is not handed to other animals, and a record is kept under Herd > Deleted records. Serial numbers are never reused.
+
+## Safer accounts (Phase 3, security)
+
+- **Setup code.** On a brand-new database FarmCo prints a one-time code in the black window (and saves it in `data/setup-code.txt`). The owner must type it on the setup page, so nobody else on the network can claim your farm. Wrong codes are slowed down; the code stops working once the owner exists.
+- **PIN rules.** Owner 10+ characters, manager 8+, cashier 6+. Easy ones (1234, 111111, password12, a run of digits, your username) are refused. Passphrases such as three words work well.
+- **One-time codes.** New staff and reset PINs get a code like `TCX7-V3FW`, shown once to the owner. The person must choose their own PIN at first sign-in and can do so any time by clicking their name at the top.
+- **Lock-outs.** 5 wrong PINs for a name on a device locks it for a while, longer each time, even if the right PIN is then typed. Remembered across restarts.
+- **Sessions.** Resetting a PIN, switching someone off or changing their role signs them out everywhere. Managers and owners are signed out after 60 idle minutes (`FARMCO_IDLE_MINUTES`).
+- **Web protection.** Requests from other websites are refused, pages cannot be framed, strict content rules, cookies are SameSite=strict.
+- **Sign-in activity.** Settings (owner) lists sign-ins, failures, lock-outs, PIN resets and account changes.
+- **Forgot the owner PIN?** On the farm computer: `python -m app.cli reset-owner USERNAME` prints a one-time code.
+
+## Phase 3, step 2: balance, batch results and department profit
+
+**Costs now follow the days they cover.** When you add a farm or department cost (bulk feed, a new pen) choose how long it lasts: feed for 2 months, a structure for 5 years. FarmCo counts only the part that belongs to each month. Existing lump costs: Costs > All expenses > click the "Counted over" cell and choose a period. This is what fixes a huge one-month figure such as ₦11M on Cows.
+
+**Each kind of general cost has its own sharing rule** (Costs > General farm costs, bottom): by weight, by number of animals, equally, or by owner percentages. Defaults: feed and medicine by weight, wages and transport by animals, electricity and structures equally. Only the owner can change them.
+
+**Upkeep of animals not for sale** (breeders, young stock) is now a real cost shown on its own line. It is kept off the price of the animals for sale, but it is no longer pushed onto them either.
+
+**Unclaimed overhead** (general cost from months when nothing was on the farm) is shown in every profit and loss and on the Costs screens. Money paid in advance for future months is shown as "prepaid".
+
+**Every broiler, fish batch and layer flock now shows its sales and profit**: % sold, money received, average price, cost of each kg or egg, lost or used at home, still in stock, profit and margin, "sold out" status, and profit if the rest sells. Sales are matched to the oldest stock first.
+
+**Layers:** the hens' price is spread over their laying months, so eggs carry only the part used up; the rest is the flock's value left, which comes back as meat cost when the flock is sold. Hens that die take their remaining value with them.
+
+**Weights:** batches with no sample weighing for 7 days show "weights guessed" and an alert. Closed batches with unsold stock after 5 days raise an alert.
+
+**Profit by department** (Costs > Profit by department): sales, cost of what was sold, profit and margin, and money spent in the period, for every department and the whole farm.
+
+**Pre-order cancellation:** manager or owner cancels an open pre-order; the farm keeps 10% of the deposit (changeable in Settings) and the rest is refunded from the till. **Price alerts:** Prices shows "too low" under 10% and "too high" over 30% profit over cost (changeable) and asks before saving. **Shift** now sits under Settings for managers and the owner; cashiers keep it in the menu.
+
+Database: migration 0008 adds `expenses.covers_days`. Your data is kept and a backup is made first.
+
+## Practice farm (demo)
+
+`start-demo.bat` / `./start-demo.sh` builds and opens a realistic demo farm (4 months of activity, all departments and all kinds of cost) in its own database on port 8001; your real data is never touched. See **DEMO.md** for what is in it and a test tour.

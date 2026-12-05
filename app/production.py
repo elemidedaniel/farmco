@@ -26,7 +26,7 @@ POSITIVE_KINDS = ("produced", "count_adjust", "convert_in", "void_return")
 
 # ---------------------------------------------------------------- batches and expenses
 def add_expense(db: Session, user: User, *, spent_on: date, category: str, amount_kobo: int, description: str = "", supplier: str = "",
-                batch_id: int | None = None, animal_id: int | None = None, department_id: int | None = None, quantity_kg=None) -> Expense:
+                batch_id: int | None = None, animal_id: int | None = None, department_id: int | None = None, quantity_kg=None, covers_days: int | None = None) -> Expense:
     """Money spent. With no batch, animal or department it is a GENERAL farm cost (wages, electricity, structures) shared across the farm."""
     from .models import Animal, Department
 
@@ -44,16 +44,38 @@ def add_expense(db: Session, user: User, *, spent_on: date, category: str, amoun
         raise BusinessError("That animal was not found.")
     if department_id is not None and db.get(Department, department_id) is None:
         raise BusinessError("That department was not found.")
+    if covers_days in (0, ""):
+        covers_days = None
+    if covers_days is not None:
+        batch_row = db.get(Batch, batch_id) if batch_id is not None else None
+        if animal_id is not None or (batch_id is not None and (batch_row is None or batch_row.kind != "layer")):
+            raise BusinessError("A cost for one animal, broiler or fish batch is counted when it is spent. Only farm, department and laying-flock costs can be spread over days.")
+        if not 1 <= int(covers_days) <= 3660:
+            raise BusinessError("The period must be between 1 day and 10 years.")
+        covers_days = int(covers_days) if int(covers_days) > 1 else None
     qty = None
     if quantity_kg not in (None, "", 0):
         qty = to_milli(quantity_kg)
         if qty <= 0:
             raise BusinessError("The quantity must be more than zero.")
     exp = Expense(spent_on=spent_on, category=category, amount_kobo=amount_kobo, description=description.strip()[:200], supplier=supplier.strip()[:80],
-                  batch_id=batch_id, animal_id=animal_id, department_id=department_id, quantity_milli=qty, created_by=user.id)
+                  batch_id=batch_id, animal_id=animal_id, department_id=department_id, quantity_milli=qty, covers_days=covers_days, created_by=user.id)
     db.add(exp)
     db.flush()
     return exp
+
+
+def set_period(db: Session, expense: Expense, covers_days: int | None) -> Expense:
+    """Change the number of days an existing farm or department cost covers (the money does not change, only the months it is counted in)."""
+    if expense.voided_at:
+        raise BusinessError("This expense is voided.")
+    batch = db.get(Batch, expense.batch_id) if expense.batch_id else None
+    if expense.animal_id or (expense.batch_id and (batch is None or batch.kind != "layer")):
+        raise BusinessError("Costs of one animal, broiler or fish batch are counted when spent. Only farm, department and laying-flock costs can be spread.")
+    if covers_days is not None and not 1 <= covers_days <= 3660:
+        raise BusinessError("The period must be between 1 day and 10 years.")
+    expense.covers_days = covers_days if covers_days and covers_days > 1 else None
+    return expense
 
 
 def void_expense(db: Session, user: User, expense: Expense, reason: str) -> Expense:

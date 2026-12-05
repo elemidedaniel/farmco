@@ -75,6 +75,8 @@ def preorder_out(db: Session, pre: Preorder, now: datetime | None = None) -> dic
     info = late_info(db, pre, now)
     if pre.status == "collected":
         state = "collected"
+    elif pre.status == "cancelled":
+        state = "cancelled"
     elif now < pre.pickup_at:
         state = "waiting"
     elif now <= info["hold_until"]:

@@ -30,12 +30,22 @@ def test_preorder_records_deposit_as_held_not_revenue(staff, pre):
     assert shift["deposits_taken_kobo"]["cash"] == 2000000 and shift["expected_cash_kobo"] == 2000000
 
 
-def test_preorders_cannot_be_cancelled(staff, pre):
-    for method, path in [("delete", f"/api/preorders/{pre['id']}"), ("post", f"/api/preorders/{pre['id']}/cancel"), ("put", f"/api/preorders/{pre['id']}"), ("patch", f"/api/preorders/{pre['id']}")]:
-        assert getattr(staff["owner"], method)(path).status_code in (404, 405), (method, path)
-    assert staff["owner"].get(f"/api/preorders/{pre['id']}").json()["status"] == "open"
-    import app.preorders as p
-    assert not any("cancel" in name.lower() for name in dir(p))
+def test_cancelling_a_preorder_keeps_the_fee_and_refunds_the_rest(staff, pre):
+    t, m = staff["tola"], staff["manager"]
+    assert t.post(f"/api/preorders/{pre['id']}/cancel", json={"reason": "changed mind"}).status_code == 403          # cashiers cannot
+    assert m.post(f"/api/preorders/{pre['id']}/cancel", json={"reason": ""}).status_code == 400
+    r = m.post(f"/api/preorders/{pre['id']}/cancel", json={"reason": "customer travelled", "refund_method": "cash"})
+    assert r.status_code == 200, r.text
+    assert r.json()["fee_kobo"] == 200000 and r.json()["refund_kobo"] == 1800000          # 10% of N20,000 kept
+    assert r.json()["preorder"]["status"] == "cancelled"
+    assert m.post(f"/api/preorders/{pre['id']}/cancel", json={"reason": "again"}).status_code == 400
+    assert m.post(f"/api/preorders/{pre['id']}/collect", json={}).status_code == 400
+    assert m.get("/api/reports/overview").json()["deposits_held_kobo"] == 0
+    assert [p["number"] for p in m.get("/api/preorders?status=cancelled").json()] == [pre["number"]]
+    assert m.get("/api/preorders?status=open").json() == []
+    # the refund came out of the drawer
+    assert t.get("/api/shifts/current").json()["expected_cash_kobo"] == 200000
+    assert "cannot be cancelled for free" in m.get("/api/auth/me").json()["preorder_terms"]
 
 
 def test_collect_on_time_applies_deposit_and_charges_no_fee(staff, pre, monkeypatch):

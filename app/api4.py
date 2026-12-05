@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import farm, herd as herd_svc
+from . import costrules, deptpnl, farm, herd as herd_svc
 from .api import _missing, _range
 from .models import Batch, Department, Expense, Product, User
 from .security import current_user, get_db, is_manager, require, require_manager
@@ -144,21 +144,64 @@ def costs_overview(from_: date | None = FROM, to: date | None = None, user: User
     """General farm costs in a period, how they were shared across the departments, and each department's own costs."""
     d1, d2 = _range(from_, to, 30)
     herd = herd_svc.Herd(db)
-    live = (Expense.voided_at.is_(None), Expense.spent_on >= d1, Expense.spent_on <= d2)
-    general = dict(db.execute(select(Expense.category, func.sum(Expense.amount_kobo)).where(*live, Expense.batch_id.is_(None), Expense.animal_id.is_(None), Expense.department_id.is_(None)).group_by(Expense.category)).all())
-    months = sorted({f"{d.year}-{d.month:02d}" for d in (d1, d2)} | {f"{d1.year}-{m:02d}" for m in range(d1.month, (d2.month if d2.year == d1.year else 12) + 1)})
-    depts = []
-    for d in db.scalars(select(Department).where(Department.active.is_(True)).order_by(Department.sort_order)):
-        own = db.scalar(select(func.coalesce(func.sum(Expense.amount_kobo), 0)).where(*live, Expense.department_id == d.id)) or 0
-        if d.type == "animals":
-            items = db.scalar(select(func.coalesce(func.sum(Expense.amount_kobo), 0)).where(*live, Expense.animal_id.is_not(None), Expense.animal_id.in_(select(herd_svc.Animal.id).where(herd_svc.Animal.product_id == d.product_id)))) or 0
+    months = deptpnl.months_in(d1, d2)
+    general: dict[str, int] = {}
+    own: dict[int, int] = {}
+    items: dict[int, int] = {}
+    batch_dept = {b.id: b.department_id for b in db.scalars(select(Batch))}
+    animal_dept = {a.id: a.product_id for a in db.scalars(select(herd_svc.Animal))}
+    dept_of_product = herd.dept_of_product
+    for e, part in deptpnl.recognised_expenses(db, d1, d2):
+        if e.batch_id:
+            d = batch_dept.get(e.batch_id)
+            items[d] = items.get(d, 0) + part
+        elif e.animal_id:
+            d = dept_of_product.get(animal_dept.get(e.animal_id))
+            items[d] = items.get(d, 0) + part
+        elif e.department_id:
+            own[e.department_id] = own.get(e.department_id, 0) + part
         else:
-            items = db.scalar(select(func.coalesce(func.sum(Expense.amount_kobo), 0)).where(*live, Expense.batch_id.in_(select(Batch.id).where(Batch.department_id == d.id)))) or 0
+            general[e.category] = general.get(e.category, 0) + part
+    depts = []
+    held = {}
+    for a in db.scalars(select(herd_svc.Animal)):
+        d = dept_of_product.get(a.product_id)
+        if d and a.id in herd.held:
+            held[d] = held.get(d, 0) + herd.held[a.id]
+    for d in db.scalars(select(Department).where(Department.active.is_(True)).order_by(Department.sort_order)):
         share = sum(v for (dd, m), v in herd.general_share.items() if dd == d.id and m in months)
-        depts.append({"id": d.id, "name": d.name, "type": d.type, "own_kobo": own, "items_kobo": items, "general_share_kobo": share, "total_kobo": own + items + share})
+        by_rule = {}
+        for (dd, m, cat), v in herd.general_share_cat.items():
+            if dd == d.id and m in months:
+                by_rule[cat] = by_rule.get(cat, 0) + v
+        depts.append({"id": d.id, "name": d.name, "type": d.type, "own_kobo": own.get(d.id, 0), "items_kobo": items.get(d.id, 0), "general_share_kobo": share,
+                      "general_by_category_kobo": by_rule, "held_upkeep_kobo": held.get(d.id, 0), "total_kobo": own.get(d.id, 0) + items.get(d.id, 0) + share})
+    rules, pct = herd.rules, herd.percent
     return {"from": d1.isoformat(), "to": d2.isoformat(), "general_by_category_kobo": general, "general_total_kobo": sum(general.values()),
-            "departments": depts, "general_not_shared_kobo": herd.general_unshared,
-            "note": "General costs are shared across departments by the live weight each one carries, then between its animals or batches by weight-days. Months are counted whole."}
+            "departments": depts, "general_not_shared_kobo": deptpnl.period_unallocated(herd, d1, d2), "prepaid_kobo": herd.prepaid_kobo,
+            "rules": rules, "percent": {str(k): v for k, v in pct.items()}, "rule_choices": costrules.CHOICES,
+            "note": "General costs are shared across departments using the rule you set for each kind of cost (weight, number of animals, equally, or your percentages), then between a department's animals or batches by weight-days. Big purchases count only for the days they cover; months are counted whole."}
+
+
+class RulesIn(BaseModel):
+    rules: dict[str, str] = {}
+    percent: dict[str, float] = {}
+
+
+@router.put("/costs/rules")
+def set_rules(data: RulesIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)) -> dict:
+    """Owner only: how each kind of general cost is shared across departments."""
+    costrules.save(db, data.rules, data.percent)
+    db.commit()
+    rules, pct = costrules.load(db)
+    return {"rules": rules, "percent": {str(k): v for k, v in pct.items()}}
+
+
+@router.get("/reports/departments")
+def departments_pnl(from_: date | None = FROM, to: date | None = None, user: User = Depends(require_manager), db: Session = Depends(get_db)) -> dict:
+    """Profit and loss of every department and of the whole farm."""
+    d1, d2 = _range(from_, to, 30)
+    return deptpnl.department_pnl(db, herd_svc.Herd(db), d1, d2)
 
 
 @router.post("/costs/refresh")

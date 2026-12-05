@@ -18,8 +18,8 @@ from . import clock
 from .constants import PAYMENT_METHODS, SEGMENTS
 from .errors import BusinessError
 from .models import Customer, Deposit, Order, Preorder, PreorderCharge, PreorderItem, Product, User
-from .orders import build_line, check_payments, ensure_shift, next_number, persist_order
-from .pricing import get_int_setting
+from .orders import build_line, check_payments, ensure_shift, next_number, open_shift_for, persist_order
+from .pricing import get_int_setting, get_setting
 from .security import is_manager
 
 
@@ -56,10 +56,39 @@ def terms_text(db: Session) -> str:
     pct = get_int_setting(db, "late_fee_bp") / 100
     pct_text = f"{pct:g}%"
     return (
-        "Pre-orders cannot be cancelled. "
+        f"Pre-orders cannot be cancelled for free: if you cancel, {get_setting(db, 'preorder_cancel_fee_pct')}% of your deposit is kept. "
         f"Your order is held for {hours} hours after the pickup time. After that, {pct_text} of the order total "
         "is added for every extra day."
     )
+
+
+def cancel_preorder(db: Session, user: User, pre: Preorder, reason: str, refund_method: str = "cash") -> dict:
+    """Manager or owner cancels an open pre-order. The cancellation fee (a % of the deposits held) stays with the farm; the rest is refunded."""
+    if not is_manager(user):
+        raise BusinessError("Only the manager or the owner can cancel a pre-order.", 403)
+    if pre.status != "open":
+        raise BusinessError("Only an open pre-order can be cancelled.")
+    if len(reason.strip()) < 3:
+        raise BusinessError("Give a reason for cancelling.")
+    if refund_method not in PAYMENT_METHODS:
+        raise BusinessError(f"The refund method must be one of: {', '.join(PAYMENT_METHODS)}.")
+    held = [d for d in pre.deposits if d.status == "held"]
+    held_total = sum(d.amount_kobo for d in held)
+    pct = get_int_setting(db, "preorder_cancel_fee_pct")
+    fee = (held_total * pct + 50) // 100
+    refund = held_total - fee
+    now = clock.utcnow()
+    for d in held:
+        d.status = "cancelled"
+    if refund > 0:
+        shift = open_shift_for(db, pre.cashier) or ensure_shift(db, user)       # paid out of the till that took the deposit, if that shift is still open
+        db.add(Deposit(preorder_id=pre.id, amount_kobo=-refund, method=refund_method, paid_at=now, cashier_id=user.id, shift_id=shift.id, status="refund", reference="refund on cancellation"))
+    if fee > 0:
+        db.add(PreorderCharge(preorder_id=pre.id, kind="cancel_fee", days=0, rate_bp=pct * 100, base_kobo=held_total, amount_kobo=fee, reason=reason.strip()[:300], waived_by=None, created_at=now))
+    pre.status = "cancelled"
+    pre.note = (pre.note + f" | Cancelled: {reason.strip()}")[:300]
+    db.commit()
+    return {"deposit_held_kobo": held_total, "fee_kobo": fee, "refund_kobo": refund}
 
 
 def create_preorder(db: Session, user: User, data: dict) -> Preorder:

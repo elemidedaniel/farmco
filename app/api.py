@@ -1,7 +1,10 @@
 """HTTP API. Roles: cashier, manager, owner. Costs and profit are only ever returned to manager and owner."""
 from __future__ import annotations
 
-from datetime import date, datetime
+import os
+import secrets
+from datetime import date, datetime, timedelta
+from pathlib import Path
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -10,12 +13,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import backup, clock, orders as orders_svc, pricing, preorders as pre_svc, receipts, reports
+from . import backup, clock, security, orders as orders_svc, pricing, preorders as pre_svc, receipts, reports
 from .constants import CATEGORIES, DEFAULT_SETTINGS, PAYMENT_METHODS, ROLES, SEGMENTS
 from .errors import BusinessError
-from .models import Alert, Customer, Order, Preorder, Price, Product, Shift, User
+from .models import Alert, Customer, Order, Preorder, Price, Product, SecurityEvent, Shift, User
 from .security import (
-    COOKIE, authenticate, check_pin_rules, clear_lock, create_session, current_user, end_session, get_db,
+    COOKIE, authenticate, create_session, current_user, end_session, get_db,
     hash_pin, is_manager, require_manager, require_owner,
 )
 from .views import local_iso, order_out, preorder_out, product_out, shift_out
@@ -24,7 +27,7 @@ router = APIRouter(prefix="/api")
 
 
 def user_out(u: User) -> dict:
-    return {"id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role, "active": u.active}
+    return {"id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role, "active": u.active, "must_change": u.must_change}
 
 
 # ================================================================ setup and login
@@ -33,11 +36,17 @@ class SetupIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=80)
     username: str = Field(min_length=3, max_length=40, pattern=r"^[A-Za-z0-9._-]+$")
     pin: str
+    setup_code: str = ""
 
 
 class LoginIn(BaseModel):
     username: str
     pin: str
+
+
+class ChangePinIn(BaseModel):
+    current: str
+    new: str
 
 
 @router.get("/setup/status")
@@ -46,29 +55,75 @@ def setup_status(db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/setup")
-def setup(data: SetupIn, response: Response, db: Session = Depends(get_db)) -> dict:
+def setup(data: SetupIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
+    """Creating the owner needs the setup code that FarmCo shows on the computer it runs on, so a stranger who reaches the page first cannot take over."""
     if db.scalar(select(func.count(User.id))):
         raise BusinessError("FarmCo is already set up.", 409)
-    check_pin_rules(data.pin)
+    ip = security.client_ip(request)
+    recent = db.scalar(select(func.count(SecurityEvent.id)).where(SecurityEvent.kind == "setup_fail", SecurityEvent.at > clock.utcnow() - timedelta(minutes=15)))
+    if recent >= 5:
+        raise BusinessError("Too many wrong setup codes. Wait 15 minutes, or restart FarmCo to get a new code.", 429)
+    expected = setup_code_for(request.app)
+    if not expected or not secrets.compare_digest(data.setup_code.strip().upper().replace(" ", ""), expected):
+        security.log_event(db, "setup_fail", data.username, ip, detail="wrong setup code")
+        db.commit()
+        raise BusinessError("The setup code is wrong. It is shown in the window where FarmCo is running, and saved in the file data/setup-code.txt.", 403)
+    security.check_credential(data.pin, "owner", data.username, data.full_name)
     owner = User(username=data.username.lower(), full_name=data.full_name.strip(), role="owner", pin_hash=hash_pin(data.pin))
     db.add(owner)
     db.flush()
     pricing.set_setting(db, "business_name", data.business_name.strip())
     pricing.seed_catalogue(db, owner)
+    security.log_event(db, "owner_created", owner.username, ip, actor_id=owner.id)
     db.commit()
-    _login_cookie(response, db, owner)
+    request.app.state.setup_code = None
+    path = getattr(request.app.state, "setup_code_file", None)
+    if path:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+    _login_cookie(request, response, db, owner)
     return user_out(owner)
 
 
-def _login_cookie(response: Response, db: Session, user: User) -> None:
+def setup_code_for(app) -> str | None:
+    """The one-time code that allows the first owner to be created. New each time FarmCo starts, until the owner exists."""
+    if getattr(app.state, "setup_code", None):
+        return app.state.setup_code
+    code = (os.getenv("FARMCO_SETUP_CODE") or "").strip().upper().replace("-", "") or "".join(secrets.choice(security._ALPHABET) for _ in range(8))
+    app.state.setup_code = f"{code[:4]}-{code[4:]}" if len(code) == 8 else code
+    return app.state.setup_code
+
+
+def _login_cookie(request: Request, response: Response, db: Session, user: User) -> None:
     token = create_session(db, user)
-    response.set_cookie(COOKIE, token, httponly=True, samesite="lax", max_age=12 * 3600, path="/")
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600, path="/")
 
 
 @router.post("/auth/login")
-def login(data: LoginIn, response: Response, db: Session = Depends(get_db)) -> dict:
-    user = authenticate(db, data.username, data.pin)
-    _login_cookie(response, db, user)
+def login(data: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
+    user = authenticate(db, data.username, data.pin, security.client_ip(request))
+    db.commit()
+    _login_cookie(request, response, db, user)
+    return user_out(user)
+
+
+@router.post("/auth/change-pin")
+def change_pin(data: ChangePinIn, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    ip = security.client_ip(request)
+    if not security.verify_pin(data.current, user.pin_hash):
+        security.log_event(db, "login_fail", user.username, ip, detail="wrong current PIN when changing it")
+        db.commit()
+        raise BusinessError("Your current PIN is wrong.", 400)
+    if data.new == data.current:
+        raise BusinessError("Choose a new PIN that is different from the old one.")
+    security.check_credential(data.new, user.role, user.username, user.full_name)
+    user.pin_hash, user.must_change = hash_pin(data.new), False
+    security.revoke_sessions(db, user.id, keep_token=request.cookies.get(COOKIE))      # every other device is signed out
+    security.log_event(db, "pin_changed", user.username, ip, actor_id=user.id, detail="by the person themselves")
+    db.commit()
     return user_out(user)
 
 
@@ -354,10 +409,12 @@ def create_preorder(data: PreorderIn, user: User = Depends(current_user), db: Se
 @router.get("/preorders")
 def list_preorders(status: str = "open", user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[dict]:
     q = select(Preorder).order_by(Preorder.pickup_at)
-    if status in ("open", "collected"):
+    if status in ("open", "collected", "cancelled"):
         q = q.where(Preorder.status == status)
     if status == "collected":
         q = q.order_by(None).order_by(Preorder.collected_at.desc()).limit(100)
+    if status == "cancelled":
+        q = q.order_by(None).order_by(Preorder.id.desc()).limit(100)
     now = clock.utcnow()
     return [preorder_out(db, p, now) for p in db.scalars(q)]
 
@@ -373,6 +430,20 @@ def add_deposit(pre_id: int, data: DepositIn, user: User = Depends(current_user)
     pre_svc.add_deposit(db, user, pre, data.amount_kobo, data.method, data.reference)
     db.refresh(pre)
     return preorder_out(db, pre)
+
+
+class CancelIn(BaseModel):
+    reason: str
+    refund_method: str = "cash"
+
+
+@router.post("/preorders/{pre_id}/cancel")
+def cancel_preorder(pre_id: int, data: CancelIn, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    """Manager or owner. The cancellation fee stays with the farm; the rest of the deposit is refunded."""
+    pre = _pre(db, pre_id)
+    result = pre_svc.cancel_preorder(db, user, pre, data.reason, data.refund_method)
+    db.refresh(pre)
+    return {**result, "preorder": preorder_out(db, pre)}
 
 
 @router.post("/preorders/{pre_id}/quote")
@@ -492,13 +563,15 @@ class UserIn(BaseModel):
     username: str = Field(min_length=3, max_length=40, pattern=r"^[A-Za-z0-9._-]+$")
     full_name: str = Field(min_length=2, max_length=80)
     role: str
-    pin: str
+    pin: str | None = None              # leave empty: FarmCo makes a one-time code
+    must_change: bool = True
 
 
 class UserPatch(BaseModel):
     full_name: str | None = None
     role: str | None = None
     active: bool | None = None
+    reset_pin: bool = False             # make a new one-time code for this person
     pin: str | None = None
 
 
@@ -508,41 +581,67 @@ def list_users(user: User = Depends(require_owner), db: Session = Depends(get_db
 
 
 @router.post("/users")
-def add_user(data: UserIn, user: User = Depends(require_owner), db: Session = Depends(get_db)) -> dict:
+def add_user(data: UserIn, request: Request, user: User = Depends(require_owner), db: Session = Depends(get_db)) -> dict:
+    """The owner never has to know a staff member's real PIN: the new person gets a one-time code and must choose their own at first sign-in."""
     if data.role not in ROLES:
         raise BusinessError(f"Role must be one of: {', '.join(ROLES)}.")
-    check_pin_rules(data.pin)
     if db.scalar(select(User).where(User.username == data.username.lower())):
         raise BusinessError("That username is taken.")
-    u = User(username=data.username.lower(), full_name=data.full_name.strip(), role=data.role, pin_hash=hash_pin(data.pin))
+    temp = None
+    if data.pin is None:
+        temp = security.temporary_pin()
+        pin, must = temp, True
+    else:
+        pin, must = data.pin, data.must_change
+        if not must:
+            security.check_credential(pin, data.role, data.username, data.full_name)
+        else:
+            temp = pin
+    u = User(username=data.username.lower(), full_name=data.full_name.strip(), role=data.role, pin_hash=hash_pin(pin), must_change=must)
     db.add(u)
+    security.log_event(db, "user_created", u.username, security.client_ip(request), actor_id=user.id, detail=f"role {u.role}")
     db.commit()
-    return user_out(u)
+    return {**user_out(u), "temporary_pin": temp if must else None}
 
 
 @router.patch("/users/{user_id}")
-def patch_user(user_id: int, data: UserPatch, user: User = Depends(require_owner), db: Session = Depends(get_db)) -> dict:
+def patch_user(user_id: int, data: UserPatch, request: Request, user: User = Depends(require_owner), db: Session = Depends(get_db)) -> dict:
     target = db.get(User, user_id) or _missing("User")
     owners = db.scalar(select(func.count(User.id)).where(User.role == "owner", User.active.is_(True)))
     losing_owner = target.role == "owner" and ((data.active is False) or (data.role and data.role != "owner"))
     if losing_owner and owners <= 1:
         raise BusinessError("FarmCo must always have at least one active owner.")
-    if target.id == user.id and data.active is False:
-        raise BusinessError("You cannot switch off your own account.")
+    if target.id == user.id and (data.active is False or (data.role and data.role != user.role)):
+        raise BusinessError("You cannot switch off or change the role of your own account.")
+    ip, temp, revoke = security.client_ip(request), None, False
     if data.full_name:
         target.full_name = data.full_name.strip()
-    if data.role:
+    if data.role and data.role != target.role:
         if data.role not in ROLES:
             raise BusinessError(f"Role must be one of: {', '.join(ROLES)}.")
-        target.role = data.role
-    if data.active is not None:
-        target.active = data.active
-    if data.pin:
-        check_pin_rules(data.pin)
-        target.pin_hash = hash_pin(data.pin)
-        clear_lock(target.username)
+        security.log_event(db, "role_changed", target.username, ip, actor_id=user.id, detail=f"{target.role} to {data.role}")
+        target.role, revoke = data.role, True
+    if data.active is not None and data.active != target.active:
+        target.active, revoke = data.active, True
+        security.log_event(db, "account_on" if data.active else "account_off", target.username, ip, actor_id=user.id)
+    if data.reset_pin or data.pin:
+        temp = data.pin or security.temporary_pin()
+        target.pin_hash, target.must_change = hash_pin(temp), True
+        security.clear_lock(db, target.username)
+        security.log_event(db, "pin_reset", target.username, ip, actor_id=user.id, detail="one-time code given")
+        revoke = True
+    if revoke and target.id != user.id:
+        security.revoke_sessions(db, target.id)
     db.commit()
-    return user_out(target)
+    return {**user_out(target), "temporary_pin": temp}
+
+
+@router.get("/security/events")
+def security_events(user: User = Depends(require_owner), db: Session = Depends(get_db)) -> list[dict]:
+    """Who signed in, who failed, who made or changed an account: the owner's record of access to FarmCo."""
+    names = {u.id: u.full_name for u in db.scalars(select(User))}
+    rows = db.scalars(select(SecurityEvent).where(SecurityEvent.kind != "login_fail_cleared").order_by(SecurityEvent.id.desc()).limit(150))
+    return [{"at": clock.to_local(e.at).isoformat(timespec="minutes"), "kind": e.kind, "username": e.username, "ip": e.ip, "by": names.get(e.actor_id, ""), "detail": e.detail} for e in rows]
 
 
 class SettingsIn(BaseModel):
@@ -557,10 +656,18 @@ def get_settings(user: User = Depends(require_manager), db: Session = Depends(ge
 @router.put("/settings")
 def put_settings(data: SettingsIn, user: User = Depends(require_owner), db: Session = Depends(get_db)) -> dict:
     for key, value in data.values.items():
+        if key in ("split_rules", "dept_percent"):
+            raise BusinessError("Change how costs are shared on the Costs screen.")
+        if key in ("margin_low_pct", "margin_high_pct", "preorder_cancel_fee_pct"):
+            if not value.isdigit() or int(value) > (100 if key == "preorder_cancel_fee_pct" else 1000):
+                raise BusinessError(f"{key} must be a whole number of percent.")
         if key in ("preorder_hold_hours", "late_fee_bp", "large_price_change_pct", "slow_mover_days"):
             if not value.isdigit() or int(value) < 0:
                 raise BusinessError(f"{key} must be a whole number, zero or more.")
         pricing.set_setting(db, key, value.strip())
+    low, high = int(pricing.get_setting(db, "margin_low_pct")), int(pricing.get_setting(db, "margin_high_pct"))
+    if low >= high:
+        raise BusinessError("The 'too low' margin must be smaller than the 'too high' margin.")
     db.commit()
     return {k: pricing.get_setting(db, k) for k in DEFAULT_SETTINGS}
 

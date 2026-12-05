@@ -15,7 +15,7 @@ from datetime import date, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import clock, herd as herd_svc, pricing, production
+from . import clock, herd as herd_svc, pricing, production, spread, trace as trace_svc
 from .errors import BusinessError
 from .models import Animal as Animal_, Batch, BatchDeath, DeletedRecord, Department, Expense, LayerDaily, Product, StockMovement, User
 from .money import to_milli
@@ -255,10 +255,21 @@ def eggs_total(db: Session, batch: Batch) -> int:
 
 
 # ---------------------------------------------------------------- batch costs and summary
+def _batch_money(db: Session, batch: Batch):
+    """(expense, amount that counts so far). A flock's feed bought for 30 days counts day by day, so a lump purchase does not spike the cost of the eggs."""
+    end = batch.closed_on or clock.local_today()
+    for e in db.scalars(select(Expense).where(Expense.batch_id == batch.id, Expense.voided_at.is_(None))):
+        yield e, (spread.cum(e.amount_kobo, e.spent_on, e.covers_days, end) if e.covers_days else e.amount_kobo)
+
+
 def direct_costs(db: Session, batch: Batch) -> dict:
-    by_cat = dict(db.execute(select(Expense.category, func.sum(Expense.amount_kobo)).where(Expense.batch_id == batch.id, Expense.voided_at.is_(None)).group_by(Expense.category)).all())
-    feed_milli = db.scalar(select(func.coalesce(func.sum(Expense.quantity_milli), 0)).where(Expense.batch_id == batch.id, Expense.voided_at.is_(None), Expense.category == "feed")) or 0
-    return {"by_category": by_cat, "total": sum(by_cat.values()), "feed_kg": feed_milli / 1000}
+    by_cat: dict[str, int] = defaultdict(int)
+    feed_milli = 0
+    for e, part in _batch_money(db, batch):
+        by_cat[e.category] += part
+        if e.category == "feed" and e.quantity_milli:
+            feed_milli += round(e.quantity_milli * part / e.amount_kobo) if e.amount_kobo else 0
+    return {"by_category": dict(by_cat), "total": sum(by_cat.values()), "feed_kg": feed_milli / 1000}
 
 
 def total_cost(db: Session, batch: Batch, herd: herd_svc.Herd) -> tuple[int, int, int]:
@@ -285,6 +296,32 @@ def _meat_share(db: Session, batch: Batch) -> float:
     return meat_value / (meat_value + egg_value) if meat_value + egg_value > 0 else MEAT_COST_SHARE_FALLBACK
 
 
+def layer_costing(db: Session, batch: Batch, herd: herd_svc.Herd) -> dict:
+    """What a laying flock really costs per egg. The hens themselves are bought once and wear out over their laying life, so only the
+    part of their price used up so far goes on the eggs; what is left is the flock's book value, which comes back as meat when it is sold.
+    Hens that die take their remaining value with them (written off)."""
+    direct_by_cat = direct_costs(db, batch)["by_category"]
+    hens_price = direct_by_cat.get("chicks", 0)
+    first_egg = db.scalar(select(func.min(LayerDaily.day)).where(LayerDaily.batch_id == batch.id))
+    # feed, medicine and labour spent before the first egg is rearing: it is part of what the hens cost, not a cost of the eggs
+    rearing = sum(part for e, part in _batch_money(db, batch) if e.category != "chicks" and (first_egg is None or e.spent_on < first_egg))
+    running = max(0, sum(direct_by_cat.values()) - hens_price - rearing)
+    shared = herd.batch_share.get(batch.id, 0)
+    if first_egg is None:
+        rearing, shared = rearing + shared, 0
+    running += shared
+    capital = hens_price + rearing
+    end = batch.closed_on or clock.local_today()
+    life = max(1, round((batch.laying_months or 18) * 30.4))
+    used = 0.0 if first_egg is None else min(1.0, max(0, (end - first_egg).days) / life)      # wear starts with the first egg
+    dead = deaths_of(db, batch) / batch.start_count if batch.start_count else 0
+    wear = round(capital * used)
+    written_off = round(capital * (1 - used) * min(1.0, dead))
+    book = max(0, capital - wear - written_off)
+    return {"hens_price_kobo": capital, "bought_price_kobo": hens_price, "rearing_kobo": rearing, "running_kobo": running, "wear_kobo": wear, "written_off_kobo": written_off,
+            "book_value_kobo": book, "egg_pool_kobo": running + wear + written_off, "total_kobo": running + capital}
+
+
 def unit_cost(db: Session, batch: Batch, product: Product, herd: herd_svc.Herd) -> int | None:
     """What one base unit (kg, egg) of this product from this batch cost, in kobo, or None if it cannot be known yet."""
     total = total_cost(db, batch, herd)[2]
@@ -293,15 +330,22 @@ def unit_cost(db: Session, batch: Batch, product: Product, herd: herd_svc.Herd) 
             return None
         return round(total * 1000 / batch.closed_weight_milli)
     if batch.kind == "layer":
+        lc = layer_costing(db, batch, herd)
+        if lc["hens_price_kobo"] <= 0:                 # the hens' price was never entered: fall back to sharing by value
+            if product.name == LAYER_MEAT_PRODUCT:
+                if not batch.closed_weight_milli:
+                    return None
+                return round(total * _meat_share(db, batch) * 1000 / batch.closed_weight_milli)
+            eggs = eggs_total(db, batch)
+            if eggs <= 0:
+                return None
+            return round(total * (1 - (_meat_share(db, batch) if batch.status == "closed" else 0.0)) / eggs)
         if product.name == LAYER_MEAT_PRODUCT:
             if not batch.closed_weight_milli:
                 return None
-            return round(total * _meat_share(db, batch) * 1000 / batch.closed_weight_milli)
+            return round(lc["book_value_kobo"] * 1000 / batch.closed_weight_milli)       # the hens' unused value is what the meat cost
         eggs = eggs_total(db, batch)
-        if eggs <= 0:
-            return None
-        share = 1 - (_meat_share(db, batch) if batch.status == "closed" else 0.0)
-        return round(total * share / eggs)
+        return round(lc["egg_pool_kobo"] / eggs) if eggs > 0 else None
     return None
 
 
@@ -339,7 +383,39 @@ def refresh_auto_costs(db: Session, user: User, herd: herd_svc.Herd | None = Non
     return changed
 
 
-def summary(db: Session, batch: Batch, herd: herd_svc.Herd, show_money: bool = True) -> dict:
+def sales_block(db: Session, batch: Batch, herd: herd_svc.Herd, tr: dict) -> dict:
+    """Everything that happened to what this batch made: sold, lost, used at home, still in stock; money in, cost out, profit and margin."""
+    per = tr.get(batch.id, {})
+    rows, revenue, cost_sold, cost_lost, stock_cost, if_sold = [], 0, 0, 0, 0, 0
+    sold_q = made_q = 0
+    for pid, rec in sorted(per.items()):
+        p = db.get(Product, pid)
+        unit = unit_cost(db, batch, p, herd) or 0
+        stock = rec["made"] - rec["sold"] - rec["lost"] - rec["own"]
+        price = pricing.price_row(db, pid)
+        revenue += rec["revenue_kobo"]
+        cost_sold += round(unit * rec["sold"] / 1000)
+        cost_lost += round(unit * (rec["lost"] + rec["own"]) / 1000)
+        stock_cost += round(unit * max(stock, 0) / 1000)
+        if price and stock > 0:
+            if_sold += round(price.price_kobo * stock / 1000)
+        is_egg = p.name in EGG_PRODUCTS
+        if not (batch.kind == "layer" and not is_egg):
+            sold_q, made_q = sold_q + rec["sold"], made_q + rec["made"]
+        rows.append({"product": p.name, "unit": "egg" if is_egg else "kg", "made": rec["made"] / 1000, "sold": rec["sold"] / 1000, "lost": rec["lost"] / 1000, "own_use": rec["own"] / 1000,
+                     "in_stock": max(stock, 0) / 1000, "revenue_kobo": rec["revenue_kobo"], "avg_price_kobo": round(rec["revenue_kobo"] * 1000 / rec["sold"]) if rec["sold"] else None,
+                     "cost_per_unit_kobo": unit, "sold_pct": round(rec["sold"] * 100 / rec["made"], 1) if rec["made"] else None})
+    out = {"rows": rows, "if_rest_sold_kobo": if_sold, "revenue_kobo": revenue, "cost_of_sold_kobo": cost_sold, "cost_of_lost_kobo": cost_lost, "stock_at_cost_kobo": stock_cost,
+           "profit_on_sold_kobo": revenue - cost_sold - cost_lost,
+           "margin_pct": round((revenue - cost_sold - cost_lost) * 100 / revenue, 1) if revenue else None,
+           "sold_pct": round(sold_q * 100 / made_q, 1) if made_q else None}
+    all_gone = bool(rows) and all(r["in_stock"] <= 0.0005 for r in rows)
+    out["sold_out"] = bool(batch.status == "closed" and all_gone)
+    out["stage"] = ("sold out" if out["sold_out"] else "selling" if revenue else "laying" if batch.status == "open" and batch.kind == "layer" else "in stock" if stock_cost else "growing" if batch.status == "open" else "closed")
+    return out
+
+
+def summary(db: Session, batch: Batch, herd: herd_svc.Herd, show_money: bool = True, tr: dict | None = None) -> dict:
     today = clock.local_today()
     deaths = deaths_of(db, batch)
     end = batch.closed_on or today
@@ -386,8 +462,23 @@ def summary(db: Session, batch: Batch, herd: herd_svc.Herd, show_money: bool = T
                 out["expected_profit_kobo"] = round(row.price_kobo * batch.closed_weight_milli / 1000) - total
         if batch.kind == "layer":
             eggs = out["eggs_total"]
+            lc = layer_costing(db, batch, herd)
+            out["layer_cost"] = lc
             if eggs:
-                out["cost_per_egg_kobo"] = round(total / eggs)
+                out["cost_per_egg_kobo"] = round((lc["egg_pool_kobo"] if lc["hens_price_kobo"] else total) / eggs)
+                out["running_cost_per_egg_kobo"] = round(lc["running_kobo"] / eggs)
+        sales = sales_block(db, batch, herd, tr if tr is not None else trace_svc.trace(db))
+        book = out.get("layer_cost", {}).get("book_value_kobo", 0) if batch.status == "open" else 0
+        sales["net_so_far_kobo"] = sales["revenue_kobo"] + sales["stock_at_cost_kobo"] + book - total       # profit counting what you still own at cost
+        sales["total_cost_kobo"] = total
+        if batch.status == "closed":
+            sales["if_all_sold_profit_kobo"] = sales["revenue_kobo"] + sales["if_rest_sold_kobo"] - total
+        out["sales"] = sales
+        # how sure are the weights behind the cost? guessed until someone weighs a sample
+        if batch.kind in ("broiler", "fish") and batch.status == "open":
+            last = max((x["on"] for x in out["samples"]), default=None) if out["samples"] else None
+            out["weights_guessed"] = last is None
+            out["days_since_weighed"] = (today - date.fromisoformat(last)).days if last else None
     return out
 
 
@@ -414,10 +505,11 @@ def delete_batch(db: Session, user: User, batch: Batch, reason: str) -> DeletedR
 
 
 def list_batches(db: Session, herd: herd_svc.Herd, kind: str | None = None, show_money: bool = True) -> list[dict]:
+    tr = trace_svc.trace(db) if show_money else None
     q = select(Batch).where(Batch.status != "deleted").order_by(Batch.status.desc(), Batch.started_on.desc(), Batch.id.desc())
     if kind:
         q = q.where(Batch.kind == kind)
-    return [summary(db, b, herd, show_money) for b in db.scalars(q)]
+    return [summary(db, b, herd, show_money, tr) for b in db.scalars(q)]
 
 
 def compare_closed(db: Session, herd: herd_svc.Herd, kind: str) -> dict:
@@ -433,6 +525,11 @@ def attention(db: Session) -> list[dict]:
     """Batch things that need a person today."""
     items = []
     today = clock.local_today()
+    tr = trace_svc.trace(db)
+    for b in db.scalars(select(Batch).where(Batch.status == "closed", Batch.kind.in_(("broiler", "fish")))):
+        left = sum(r["made"] - r["sold"] - r["lost"] - r["own"] for r in tr.get(b.id, {}).values()) / 1000
+        if left > 0.05 and b.closed_on and (today - b.closed_on).days >= 5:
+            items.append({"kind": "unsold_stock", "message": f"{b.serial} still has {left:.1f} kg unsold, {(today - b.closed_on).days} days after packing. Sell it, or it may spoil."})
     for b in db.scalars(select(Batch).where(Batch.status == "open")):
         alive = batch_alive(db, b)
         if b.kind == "broiler" and b.expected_days:
@@ -441,6 +538,12 @@ def attention(db: Session) -> list[dict]:
                 items.append({"kind": "batch_ready", "message": f"{b.serial} is {-left} day(s) past its expected packing day. Weigh and close it."})
             elif left <= 3:
                 items.append({"kind": "batch_ready", "message": f"{b.serial} will be ready to pack in {left} day(s)."})
+        if b.kind in ("broiler", "fish") and (today - b.started_on).days >= 7:
+            from .models import BatchSample
+
+            last = db.scalar(select(func.max(BatchSample.sampled_on)).where(BatchSample.batch_id == b.id))
+            if last is None or (today - last).days >= 7:
+                items.append({"kind": "weigh_batch", "message": f"{b.serial}: no sample weighing for {'ever' if last is None else str((today - last).days) + ' days'}. Its cost is based on a guessed weight until you weigh about 10 birds or fish."})
         recent = db.scalar(select(func.coalesce(func.sum(BatchDeath.count), 0)).where(BatchDeath.batch_id == b.id, BatchDeath.day >= today - timedelta(days=2)))
         if alive and recent and recent * 100 / max(alive + recent, 1) >= 1.0:
             items.append({"kind": "mortality_spike", "message": f"{b.serial}: {recent} died in the last 3 days ({recent * 100 / (alive + recent):.1f}% of the flock)."})

@@ -33,7 +33,7 @@ def test_setup_seeds_catalogue_with_known_egg_prices(owner):
 
 
 def test_setup_only_once_and_login_rules(app, owner):
-    assert owner.post("/api/setup", json={"business_name": "X Farm", "full_name": "Eve", "username": "eve", "pin": "1234"}).status_code == 409
+    assert owner.post("/api/setup", json={"business_name": "X Farm", "full_name": "Eve", "username": "eve", "pin": "1234", "setup_code": "x"}).status_code == 409
     c = TestClient(app)
     assert c.get("/api/products").status_code == 401
     assert c.post("/api/auth/login", json={"username": "ada", "pin": "nope"}).status_code == 401

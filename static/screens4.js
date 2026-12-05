@@ -3,7 +3,7 @@
 
 const KIND_LABEL = { produced: "Produced / collected", loss_died: "Lost: died", loss_broken: "Lost: broken", loss_spoiled: "Lost: spoiled", gift: "Given away", home_use: "Used at home",
   sold: "Sold", void_return: "Sale voided (returned)", count_adjust: "Stock count correction", convert_out: "Dressed (live used)", convert_in: "Dressed (dressed produced)" };
-const CAT_LABEL = { feed: "Feed", labour: "Labour", vet: "Vet and medicine", transport: "Transport", utilities: "Utilities", packaging: "Packaging", equipment: "Equipment", purchase_stock: "Bought for resale", other: "Other" };
+const CAT_LABEL = { feed: "Feed", labour: "Labour", vet: "Vet and medicine", transport: "Transport", utilities: "Utilities", packaging: "Packaging", equipment: "Equipment", sorting: "Sorting and packing", structure: "Structures and pens", chicks: "Chicks / fingerlings", purchase_stock: "Bought for resale", other: "Other" };
 const catName = (c) => CAT_LABEL[c] || c;
 
 function tabsView(view, title, defs, first) {
@@ -77,27 +77,23 @@ function costsExpenses(body, redraw) {
     list.append(h("p", { class: "bold" }, `Spent in this period: ${naira(r.total_kobo)}`),
       h("p", { class: "small muted" }, Object.entries(r.by_category_kobo).map(([c, v]) => `${catName(c)} ${naira(v)}`).join(" · ")));
     if (!r.expenses.length) list.append(h("p", { class: "muted" }, "No expenses in this period."));
-    else list.append(h("div", { class: "card scroll" }, h("table", {}, h("tr", {}, ["Date", "Type", "Details", "Belongs to", "Amount", ""].map((t, i) => h("th", { class: i === 4 ? "n" : "" }, t))),
+    else list.append(h("div", { class: "card scroll" }, h("table", {}, h("tr", {}, ["Date", "Type", "Details", "Belongs to", "Counted over", "Amount", ""].map((t, i) => h("th", { class: i === 5 ? "n" : "" }, t))),
       r.expenses.map((e) => h("tr", { style: e.voided ? "opacity:.5;text-decoration:line-through" : "" }, h("td", {}, fmtWhen(e.spent_on)), h("td", {}, catName(e.category)), h("td", {}, e.description || e.supplier || ""),
-        h("td", {}, e.batch || e.animal || e.department || "General farm"), h("td", { class: "n" }, naira(e.amount_kobo)), h("td", {}, e.voided ? badge("cancelled", "grey") : h("button", { class: "link", onclick: () => voidIt(e) }, "Cancel")))))));
+        h("td", {}, e.batch || e.animal || e.department || "General farm"), h("td", { class: "small" }, e.scope === "general" || e.scope === "department" ? (e.voided ? "" : h("button", { class: "link", title: "Spread this cost over the days it covers", onclick: () => spreadDialog(e, load) }, periodText(e.covers_days))) : "when spent"), h("td", { class: "n" }, naira(e.amount_kobo)), h("td", {}, e.voided ? badge("cancelled", "grey") : h("button", { class: "link", onclick: () => voidIt(e) }, "Cancel")))))));
   }
   body.append(h("div", { class: "row" }, h("span", { class: "grow" }, select([[30, "Last 30 days"], [90, "Last 90 days"], [365, "Last 12 months"]]) ), h("button", { class: "btn", onclick: add }, "+ Add expense")), list);
   $("select", body).addEventListener("change", (e) => { st.days = +e.target.value; load(); });
   load();
 }
 
-function costsSuggest(body, redraw) {
-  const box = h("div", {});
-  body.append(h("div", { class: "card" }, h("p", {}, "The cost of a product is worked out from what you actually spent on its batches, divided by what the batches produced. Nothing changes until you press Use, and sales already made keep the cost they were sold with.")), box);
-  (async () => {
-    const rows = await attempt(() => get("/api/costs/suggestions"));
-    if (!rows) return;
-    box.append(h("div", { class: "card scroll" }, h("table", {}, h("tr", {}, ["Product", "Cost now", "Worked out from batches", ""].map((t, i) => h("th", { class: i === 1 ? "n" : "" }, t))),
-      rows.map((r) => h("tr", {}, h("td", {}, r.product), h("td", { class: "n" }, r.current_cost_kobo == null ? "not set" : `${naira(r.current_cost_kobo)} / ${r.base_unit}`),
-        h("td", {}, r.suggestion ? h("div", {}, h("strong", {}, `${naira(r.suggestion.cost_per_base_kobo)} / ${r.base_unit}`), h("div", { class: "small muted" }, `${naira(r.suggestion.expenses_kobo)} spent ÷ ${qtyText(r.suggestion.output)} ${r.suggestion.base_unit} · ${r.suggestion.basis}`)) : h("span", { class: "muted small" }, "needs a batch with spending and output")),
-        h("td", {}, r.suggestion && r.suggestion.cost_per_base_kobo !== r.current_cost_kobo ? h("button", { class: "btn", onclick: async () => { if (await attempt(() => post(`/api/products/${r.product_id}/cost/apply-suggestion`))) { toast(`Cost for ${r.product} updated.`); await loadProducts(); redraw(); } } }, "Use") : null))))));
-  })();
+const PERIODS = [[1, "Just that day"], [7, "1 week"], [30, "1 month"], [61, "2 months"], [91, "3 months"], [182, "6 months"], [365, "1 year"], [1096, "3 years"], [1826, "5 years"]];
+const periodText = (n) => (n && n > 1 ? ((PERIODS.find((p) => p[0] === n) || [0, `${n} days`])[1]) : "that day");
+function spreadDialog(e, done) {
+  const sel = select(PERIODS, e.covers_days || 1);
+  modal("Spread this cost over time", h("div", {}, h("p", { class: "muted small" }, `${naira(e.amount_kobo)} for ${catName(e.category)}. If this bought feed for two months, or a pen that will last years, choose how long it covers. FarmCo then counts only the part that belongs to each month, so one month does not carry what several months used.`), field("This cost covers", sel)),
+    (close) => [h("button", { class: "btn alt", onclick: close }, "Cancel"), h("button", { class: "btn", onclick: async () => { if (await attempt(() => post(`/api/expenses/${e.id}/period`, { covers_days: +sel.value }))) { close(); toast("Saved. Costs and prices are updated."); done(); } } }, "Save")]);
 }
+
 function sampleDialog(b, reload) {
   const on = dateField(), n = h("input", { type: "number", min: "1", step: "1", placeholder: "How many weighed" }), w = h("input", { type: "number", min: "0", step: "any", placeholder: "Average weight of one, in kg" });
   modal(`Weigh a sample: ${b.name}`, h("div", {}, h("p", { class: "muted small" }, "Weigh a handful (say 10 fish) and enter their average weight. It shows how fast the batch is growing. Fish are still weighed again at sale."), field("Date", on), field("Number weighed", n), field("Average weight (kg)", w)),

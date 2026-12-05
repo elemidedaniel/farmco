@@ -9,7 +9,8 @@ from app.factory import create_app
 
 @pytest.fixture()
 def app(tmp_path, monkeypatch):
-    security._fails.clear()
+    monkeypatch.setattr(security, "STRICT", False)       # security tests switch the real PIN rules on
+    monkeypatch.setattr(security, "IDLE_MINUTES", 10**9)
     monkeypatch.setattr(security, "SESSION_HOURS", 24 * 365)  # tests jump around in time
     return create_app(f"sqlite:///{tmp_path / 'test.db'}", backup_dir=tmp_path / "backups", scheduler=False)
 
@@ -17,7 +18,7 @@ def app(tmp_path, monkeypatch):
 @pytest.fixture()
 def owner(app):
     c = TestClient(app)
-    r = c.post("/api/setup", json={"business_name": "FarmCo", "full_name": "Ada Owner", "username": "ada", "pin": "1234"})
+    r = c.post("/api/setup", json={"business_name": "FarmCo", "full_name": "Ada Owner", "username": "ada", "pin": "1234", "setup_code": app.state.setup_code})
     assert r.status_code == 200, r.text
     return c
 
@@ -33,7 +34,7 @@ def login(app, username, pin):
 def staff(app, owner):
     """Owner client plus a manager and two cashiers, each with their own cookie jar."""
     for username, name, role in [("mgr", "Musa Manager", "manager"), ("tola", "Tola Cashier", "cashier"), ("bisi", "Bisi Cashier", "cashier")]:
-        r = owner.post("/api/users", json={"username": username, "full_name": name, "role": role, "pin": "9999"})
+        r = owner.post("/api/users", json={"username": username, "full_name": name, "role": role, "pin": "9999", "must_change": False})
         assert r.status_code == 200, r.text
     return {"owner": owner, "manager": login(app, "mgr", "9999"), "tola": login(app, "tola", "9999"), "bisi": login(app, "bisi", "9999")}
 
@@ -60,6 +61,7 @@ def catalogue(app, staff):
     for name, naira in [("Chicken - Live", 3000), ("Chicken - Dressed", 4000), ("Cow", 2500), ("Goat", 3500), ("Catfish", 2800)]:
         r = owner.put(f"/api/products/{prods[name]['id']}/price", json={"price_kobo": naira * 100})
         assert r.status_code == 200, r.text
+    backdate(app)        # tests freeze the clock at fixed dates, which can be earlier than the real "now" the prices were set at
     return {p["name"]: p for p in owner.get("/api/products").json()}
 
 

@@ -14,5 +14,7 @@ DEFAULT_SETTINGS = {
     "slow_mover_days": "14",            # a product unsold this long is marked as stuck
     "margin_low_pct": "10",             # a price giving less profit than this over cost shows "too low"
     "margin_high_pct": "30",            # a price giving more profit than this over cost shows "too high"
+    "split_rules": "{}",                # how each kind of general farm cost is shared across departments (see costrules.py)
+    "dept_percent": "{}",               # owner-set percentage per department for costs shared by "percent"
     "preorder_cancel_fee_pct": "10",    # cancelling a pre-order keeps this % of the deposit
 }

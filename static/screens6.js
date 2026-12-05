@@ -175,7 +175,7 @@ function herdUpkeep(body, redraw, d) {
     const [c, sig] = (await attempt(() => Promise.all([get(`/api/herd/costs?product_id=${pid}`), get(`/api/herd/signals?product_id=${pid}`)]))) || [];
     if (!c) return;
     const o = c.overview;
-    body.append(h("div", { class: "kpis" }, kpi("Shared costs recorded", naira(o.pool_spent_kobo)), kpi("Carried by animals for sale", naira(o.to_animals_for_sale_kobo)), kpi("Carried by animals not for sale", naira(o.to_animals_not_for_sale_kobo), "upkeep of breeding females and others"),
+    body.append(h("div", { class: "kpis" }, kpi("Shared costs recorded", naira(o.pool_spent_kobo)), kpi("Carried by animals for sale", naira(o.to_animals_for_sale_kobo)), kpi("Upkeep of animals not for sale", naira(o.held_upkeep_kobo), "breeders and growing animals: a real cost of the herd, kept off the price of the animals for sale"),
       kpi("Carried by sold or dead animals", naira(o.to_sold_or_dead_kobo))));
     if (o.unallocated_kobo) body.append(h("div", { class: "note" }, `${naira(o.unallocated_kobo)} was spent in months when no animal had a weight on record, so it is not charged to any animal. Add weights for those months.`));
     if (o.break_even_per_kg_for_sale_kobo) body.append(h("div", { class: "card" }, h("h2", {}, "Break-even price per kg"), h("p", {}, `Animals for sale (${qtyText(o.kg_for_sale)} kg in total): ${naira(o.break_even_per_kg_for_sale_kobo)} per kg to cover what they have cost.`),

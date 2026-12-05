@@ -93,7 +93,7 @@ def test_general_costs_are_shared_across_departments_by_weight(staff, livestock)
         r = m.post("/api/animals", json={"product_id": prd["id"], "sex": "male", "source": "bought", "acquired_on": (today - timedelta(days=5)).isoformat(),
                                          "purchase_cost_kobo": 100000, "weight_kg": kg})
         assert r.status_code == 200, r.text
-    exp(m, 400_000, today.replace(day=1).isoformat(), category="utilities")            # electricity: no department, no animal = general
+    exp(m, 400_000, today.replace(day=1).isoformat(), category="feed")            # electricity: no department, no animal = general
     ov = m.get(f"/api/costs/overview?from={today.replace(day=1).isoformat()}&to={today.isoformat()}").json()
     assert ov["general_total_kobo"] == 40_000_000
     d = {x["name"]: x for x in ov["departments"]}

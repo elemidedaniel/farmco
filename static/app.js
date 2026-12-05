@@ -157,23 +157,39 @@ async function showAuth() {
 }
 
 function showSetup() {
-  const f = { business_name: h("input", { value: "FarmCo" }), full_name: h("input"), username: h("input"), pin: h("input", { type: "password" }) };
-  authShell("Set up FarmCo", h("p", { class: "muted" }, "First time only. This creates the owner account. Prices for chicken, cow, goat and catfish are set afterwards under Prices."),
-    field("Farm name", f.business_name), field("Owner's full name", f.full_name), field("Owner's username (letters and numbers)", f.username), field("Owner's PIN (4 or more characters)", f.pin),
+  const f = { business_name: h("input", { value: "FarmCo" }), full_name: h("input"), username: h("input"), pin: h("input", { type: "password", autocomplete: "new-password" }), setup_code: h("input", { autocomplete: "off", placeholder: "XXXX-XXXX" }) };
+  authShell("Set up FarmCo", h("p", { class: "muted" }, "First time only. This creates the owner account. For safety, FarmCo prints a one-time setup code in the window where it was started (the black window). Type it here so nobody else on the network can claim the farm."),
+    field("Setup code (from the black window)", f.setup_code),
+    field("Farm name", f.business_name), field("Owner's full name", f.full_name), field("Owner's username (letters and numbers)", f.username), field("Owner's PIN or password (10+ characters, not easy to guess, e.g. three words)", f.pin),
     h("p", {}, h("button", { class: "btn big", onclick: async () => {
-      const me = await attempt(() => post("/api/setup", { business_name: f.business_name.value, full_name: f.full_name.value, username: f.username.value, pin: f.pin.value }));
+      const me = await attempt(() => post("/api/setup", { business_name: f.business_name.value, full_name: f.full_name.value, username: f.username.value, pin: f.pin.value, setup_code: f.setup_code.value }));
       if (me) start();
     } }, "Create owner and start")));
 }
 
 // ---------------------------------------------------------------- shell and navigation
 const NAV = [
-  ["sell", "Sell", () => true], ["orders", "Orders", () => true], ["shift", "Shift", () => true], ["herd", "Herd", () => true],
+  ["sell", "Sell", () => true], ["orders", "Orders", () => true], ["shift", "Shift", () => !isManager()], ["herd", "Herd", () => true],
   ["reports", "Reports", isManager], ["insights", "Insights", isManager], ["stock", "Stock", isManager], ["costs", "Costs", isManager], ["prices", "Prices", isManager], ["settings", "Settings", isManager],
 ];
 
+function changePinDialog(forced) {
+  const cur = h("input", { type: "password", autocomplete: "current-password" }), nw = h("input", { type: "password", autocomplete: "new-password" }), again = h("input", { type: "password", autocomplete: "new-password" });
+  const need = { cashier: 6, manager: 8, owner: 10 }[FC.me.role] || 6;
+  return new Promise((resolve) => modal(forced ? "Choose your own PIN" : "Change my PIN", h("div", {},
+    h("p", { class: "muted small" }, (forced ? "You signed in with a one-time code. Choose a PIN only you know. " : "") + `At least ${need} characters. Not something easy like 1234 or your name.`),
+    field(forced ? "One-time code" : "Current PIN", cur), field("New PIN", nw), field("New PIN again", again)),
+  (close) => [forced ? null : h("button", { class: "btn alt", onclick: () => { close(); resolve(false); } }, "Cancel"),
+    h("button", { class: "btn", onclick: async () => {
+      if (nw.value !== again.value) return toast("The two new PINs are not the same.", true);
+      const r = await attempt(() => post("/api/auth/change-pin", { current: cur.value, new: nw.value }));
+      if (r) { toast("PIN changed."); close(); resolve(true); }
+    } }, "Save new PIN")]));
+}
+
 async function start() {
   FC.me = await get("/api/auth/me");
+  if (FC.me.must_change) { await changePinDialog(true); FC.me = await get("/api/auth/me"); }
   document.title = FC.me.business_name;
   $("#brand").textContent = FC.me.business_name;
   $("#who").textContent = `${FC.me.full_name} (${FC.me.role})`;
@@ -207,6 +223,7 @@ function go(id) {
   FC.screens[id](view);
 }
 
+$("#who").style.cursor = "pointer"; $("#who").title = "Change my PIN"; $("#who").addEventListener("click", () => FC.me && changePinDialog(false));
 $("#logout").addEventListener("click", async () => { await attempt(() => post("/api/auth/logout")); FC.me = null; FC.current = null; showAuth(); });
 
 // ---------------------------------------------------------------- SELL
