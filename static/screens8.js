@@ -77,5 +77,5 @@ function creditPeople(reload) {
 FC.screens.orders = function (view) {
   const cur = FC.txTab || "sales";
   FC.txTab = null;
-  tabsView(view, "Transactions", [["sales", "Sales", FC.sub.sales], ["pre", "Pre-orders", FC.screens.preorders], ["owing", "Owing", FC.sub.owing]], cur);
+  tabsView(view, "Transactions", [["sales", "Sales", FC.sub.sales], ["pre", "Pre-orders", FC.screens.preorders], ["owing", "Owing", FC.sub.owing], ...(isManager() ? [["payables", "Payables", FC.sub.payables]] : [])], cur);
 };

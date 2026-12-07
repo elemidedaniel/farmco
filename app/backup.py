@@ -46,6 +46,31 @@ def backup_now(engine: Engine, backup_dir: Path) -> Path:
     return target
 
 
+def copy_out(engine: Engine, target: Path) -> dict:
+    """Also copy a fresh backup to the folder the owner chose (a USB drive, or a folder a cloud app such as OneDrive or Dropbox keeps in sync).
+    Never raises: a missing USB stick must not stop the shop. The answer says what happened."""
+    import shutil
+
+    from sqlalchemy import text
+
+    try:
+        with engine.connect() as c:
+            row = c.execute(text("SELECT value FROM settings WHERE key = 'backup_copy_folder'")).first()
+        folder = (row[0] if row else "").strip()
+        if not folder:
+            return {"copied_to": None, "copy_error": None}
+        dest = Path(folder).expanduser()
+        if not dest.is_dir():
+            return {"copied_to": None, "copy_error": f"The folder {folder} was not found. Is the USB drive plugged in?"}
+        shutil.copy2(target, dest / target.name)
+        old = sorted(dest.glob("farmco-*.db"))[:-KEEP]
+        for f in old:
+            f.unlink(missing_ok=True)
+        return {"copied_to": str(dest / target.name), "copy_error": None}
+    except Exception as exc:
+        return {"copied_to": None, "copy_error": f"Could not copy the backup: {exc}"}
+
+
 def list_backups(backup_dir: Path) -> list[dict]:
     files = sorted(backup_dir.glob("farmco-*.db"), reverse=True) if backup_dir.exists() else []
     out = []
@@ -66,7 +91,7 @@ def start_scheduler(engine: Engine, backup_dir: Path, hhmm: str = "23:30") -> th
                 today = f"{now:%Y%m%d}"
                 done = any(backup_dir.glob(f"farmco-{today}-*.db")) if backup_dir.exists() else False
                 if not done and (now.hour, now.minute) >= (hour, minute):
-                    backup_now(engine, backup_dir)
+                    copy_out(engine, backup_now(engine, backup_dir))
             except Exception:  # never crash the shop app because a backup failed; the owner sees it missing in the list
                 pass
             time.sleep(60)

@@ -197,7 +197,10 @@ def pnl(db: Session, d1: date, d2: date) -> dict:
     from . import credit
 
     owed = credit.ageing(db)
-    return {"cancel_fees_kobo": cancel_fees, "owed_by_customers_kobo": owed["total_kobo"], "overdue_by_customers_kobo": owed["overdue_kobo"], **_pnl_body(d1, d2, ov, income, spent, by_cat, by_batch, unalloc, herd)}
+    from . import suppliers as sup_svc
+
+    payable = sup_svc.payables(db)
+    return {"owed_to_suppliers_kobo": payable["total_kobo"], "overdue_to_suppliers_kobo": payable["overdue_kobo"], "cancel_fees_kobo": cancel_fees, "owed_by_customers_kobo": owed["total_kobo"], "overdue_by_customers_kobo": owed["overdue_kobo"], **_pnl_body(d1, d2, ov, income, spent, by_cat, by_batch, unalloc, herd)}
 
 
 def _pnl_body(d1, d2, ov, income, spent, by_cat, by_batch, unalloc, herd) -> dict:

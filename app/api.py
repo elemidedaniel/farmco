@@ -665,7 +665,19 @@ def put_settings(data: SettingsIn, user: User = Depends(require_owner), db: Sess
         if key in ("margin_low_pct", "margin_high_pct", "preorder_cancel_fee_pct"):
             if not value.isdigit() or int(value) > (100 if key == "preorder_cancel_fee_pct" else 1000):
                 raise BusinessError(f"{key} must be a whole number of percent.")
-        if key in ("preorder_hold_hours", "late_fee_bp", "large_price_change_pct", "slow_mover_days"):
+        if key == "backup_copy_folder" and value.strip():
+            from pathlib import Path
+
+            folder = Path(value.strip()).expanduser()
+            if not folder.is_dir():
+                raise BusinessError("That folder does not exist on this computer. Plug in the USB drive, or create the folder, then try again.")
+            try:
+                probe = folder / ".farmco-write-test"
+                probe.write_text("ok")
+                probe.unlink()
+            except OSError:
+                raise BusinessError("FarmCo cannot write to that folder. Choose another one.")
+        if key in ("preorder_hold_hours", "late_fee_bp", "large_price_change_pct", "slow_mover_days", "credit_due_days", "supplier_due_days"):
             if not value.isdigit() or int(value) < 0:
                 raise BusinessError(f"{key} must be a whole number, zero or more.")
         pricing.set_setting(db, key, value.strip())
@@ -679,12 +691,40 @@ def put_settings(data: SettingsIn, user: User = Depends(require_owner), db: Sess
 @router.post("/admin/backup")
 def make_backup(request: Request, user: User = Depends(require_manager)) -> dict:
     path = backup.backup_now(request.app.state.engine, request.app.state.backup_dir)
-    return {"file": path.name}
+    return {"file": path.name, **backup.copy_out(request.app.state.engine, path)}
+
+
+@router.get("/admin/backup.db")
+def download_backup(request: Request, user: User = Depends(require_owner)):
+    """A fresh, complete copy of the farm's records to save anywhere. Owner only: it holds every account."""
+    from fastapi.responses import FileResponse
+
+    path = backup.backup_now(request.app.state.engine, request.app.state.backup_dir)
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
 
 
 @router.get("/admin/backups")
 def get_backups(request: Request, user: User = Depends(require_manager)) -> list[dict]:
     return backup.list_backups(request.app.state.backup_dir)
+
+
+@router.get("/reports/monthly.pdf")
+def monthly_pdf(month: str | None = None, user: User = Depends(require_manager), db: Session = Depends(get_db)) -> Response:
+    """The month-end report. Without a month it covers the last full month (or this one, if it is the first of the month's first week)."""
+    import re
+
+    try:
+        from . import monthly
+    except ImportError:
+        raise BusinessError("The report tool is not installed yet. Close FarmCo and start it again with start.bat (or start.sh); it installs it the first time.")
+
+    if month is None:
+        t = clock.local_today()
+        month = f"{t.year - 1}-12" if t.month == 1 else f"{t.year}-{t.month - 1:02d}"
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise BusinessError("Month must look like 2026-11.")
+    data = monthly.build(db, month)
+    return Response(data, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="farmco-{month}.pdf"'})
 
 
 @router.get("/admin/export.xlsx")

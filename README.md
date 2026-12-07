@@ -167,7 +167,25 @@ Database: migration 0008 adds `expenses.covers_days`. Your data is kept and a ba
 
 A manager gives a trusted customer a credit limit (Transactions > Owing). At the till, pick that customer and choose **Pay later** (or take part of the money with Split payment). The Transactions > Owing lists who owes, how old each debt is and who is overdue (setting `credit_due_days`, default 14). Receiving a payment clears the oldest sales first and goes into the till of whoever took it. An overdue customer cannot buy more on credit until they pay. Database migration 0009 runs by itself with the usual pre-upgrade backup.
 
-## Repeating costs and the Today screen
+## Repeating costs
 
 **Costs > Repeating costs:** enter wages, diesel, rent or data once (weekly or monthly). FarmCo records each one as a normal expense on its date, and catches up any dates missed while the computer was off, never twice. Stopping one keeps what was already recorded.
-**Today** (managers and owner) is the day's list: vaccines due for each broiler and layer flock (a common starting schedule; confirm with your vet and tick off what you gave), things from the needs-attention list, pick-ups due, regular orders due, shifts left open, and bills coming in the next 3 days. Migration 0010 adds the two small tables.
+
+## Suppliers, payables, month-end report, second backup copy
+
+- **Suppliers and payables:** Transactions > Payables. Add suppliers, then when you add a cost pick the supplier and type what you paid now; the unpaid part is listed until you pay it (oldest bill first). Overdue bills (setting `supplier_due_days`, default 14) and supplier price rises are included in the Advisor's checks. Enter the kilograms on feed purchases to see the price per kg over time. Migration 0011 adds the tables.
+- **Month-end report:** Reports > Sales and money > Month-end report (PDF). Needs `reportlab` (in requirements.txt; run `pip install -r requirements.txt` after upgrading).
+- **Second backup copy:** Settings > Backup: choose a USB or cloud-synced folder; every backup (nightly and "Back up now") is copied there, and the screen tells you if the stick is not plugged in. The owner can also download a backup file.
+
+## Advisor (Reports > Advisor, owner only)
+
+A chat, like any chatbot, that answers questions about the farm from FarmCo's own numbers (sales, costs, profit, departments, batches, debts, prices, staff activity, losses). It runs on **Groq**: get a key at console.groq.com and paste it on the Advisor screen (or set `GROQ_API_KEY`); the model is the setting `advisor_groq_model` (default `openai/gpt-oss-120b`).
+
+How it is kept from making things up:
+- It can only learn figures by calling FarmCo's own calculations (13 lookups). It never sees raw records and never does the arithmetic.
+- Every amount, percentage and weight in an answer is checked against what the lookups returned. A mismatch makes it rewrite; a figure that still cannot be matched is marked in red and should not be relied on.
+- It must say "I don't have that in your records" instead of guessing, and general advice is labelled as not coming from your records.
+- Each answer shows which records it came from.
+Privacy: only summary figures leave the computer. PINs, phone numbers and receipts are never sent; customer, supplier and staff names are replaced by codes (Customer-01) and put back in the answer here. Chats are saved (owner only) and can be deleted. Needs internet. Migrations 0012 and 0013; `httpx` is in requirements.txt.
+
+Reports now has two tabs: **Report** (sales and money, month-end PDF) and **Advisor**.

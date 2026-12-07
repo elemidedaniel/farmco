@@ -99,17 +99,44 @@ class Demo:
             self.call("manager", "put", f"/api/customers/{self.customers[name]}/credit", {"credit_limit_kobo": naira(lim)})
         self.credit_ids = {self.customers[n]: n for n in self.limits}
         self.owing, self.since = {}, {}
+        self.srng = random.Random(11)
+        self.sup = {}
+        for n, ph in (("Grand Feed Mill", "08060001001"), ("Sunrise Hatchery", "08060001002"), ("VetCare Pharmacy", "08060001003"), ("Lagos Fuel Depot", "08060001004"), ("Agro Supplies Ltd", "08060001005")):
+            self.sup[n] = self.call("manager", "post", "/api/suppliers", {"name": n, "phone": ph})["id"]
         self.restaurants = [self.customers[n] for n in ("Mama Joy Catering", "Bola's Kitchen", "Hotel Royale", "Kemi Bakery")]
         self.regulars = [self.customers[n] for n in ("Alhaji Musa", "Mrs Chinwe Obi", "Pastor Ade", "Mr Tunde Balogun", "Dr Ngozi Eze", "Chief Okoro")]
         self.resellers = [self.customers[n] for n in ("Iya Basira", "Sisi Eko Foods", "Auntie Ngozi Market")]
 
-    def set_price(self, name: str, price_naira: float, reason: str):
+    def set_price(self, name: str, price_naira: float, reason: str, early: bool = False):
+        if early:
+            self.set_time(self.day, hour=6)           # a new price starts before the shop opens, so no sale that day uses the old one
         self.call("manager", "put", f"/api/products/{self.prod[name]['id']}/price", {"price_kobo": naira(price_naira), "reason": reason})
         self.price[name] = naira(price_naira)
 
     # ------------------------------------------------------------ costs
     def expense(self, cat: str, amount: float, desc: str, supplier: str = "", **kw):
-        return self.call("manager", "post", "/api/expenses", {"spent_on": self.day.isoformat(), "category": cat, "amount_kobo": naira(amount), "description": desc, "supplier": supplier, **kw})
+        body = {"spent_on": self.day.isoformat(), "category": cat, "amount_kobo": naira(amount), "description": desc, "supplier": supplier, **kw}
+        name = self.SUPMAP.get(cat)
+        if name and getattr(self, "sup", None) and not kw.get("animal_id"):
+            body["supplier_id"] = self.sup[name]
+            body["supplier"] = ""
+            if amount >= 20000 and self.srng.random() < 0.55:      # bought on credit: nothing, or a third, paid now
+                body["paid_kobo"] = 0 if self.srng.random() < 0.6 else naira(amount) // 3
+        return self.call("manager", "post", "/api/expenses", body)
+
+    SUPMAP = {"feed": "Grand Feed Mill", "chicks": "Sunrise Hatchery", "vet": "VetCare Pharmacy", "utilities": "Lagos Fuel Depot", "packaging": "Agro Supplies Ltd", "sorting": "", "labour": "", "transport": ""}
+
+    def settle_suppliers(self, i: int):
+        """Pay suppliers in their own way: most after about 10 days, one stops paying, one pays in two parts."""
+        a = self.call("manager", "get", "/api/payables")
+        for sp in (a or {}).get("suppliers", []):
+            name = sp["name"]
+            if name == "Grand Feed Mill" and i > 95:
+                continue
+            if sp["oldest_days"] < 10:
+                continue
+            pay = sp["owing_kobo"] // 2 if name == "Agro Supplies Ltd" and sp["oldest_days"] < 20 else sp["owing_kobo"]
+            self.call("manager", "post", f"/api/suppliers/{sp['supplier_id']}/payments", {"amount_kobo": pay, "method": "transfer", "reference": "Transfer"})
 
     # ------------------------------------------------------------ the farm
     def at(self, offset: int) -> date:
@@ -340,18 +367,20 @@ class Demo:
             self.inv["Chicken - Dressed"] -= 3.5
         # ---- price changes
         if i == 30:
-            self.set_price("Catfish", 4000, "Fish is scarce")
+            self.set_price("Catfish", 4000, "Fish is scarce", early=True)
         if i == 60:
-            self.set_price("Chicken - Dressed", 4500, "Feed prices went up")
+            self.set_price("Chicken - Dressed", 4500, "Feed prices went up", early=True)
         if i == 12:     # costs that repeat: entered once, then recorded by FarmCo on their dates
             self.call("manager", "post", "/api/recurring", {"label": "Internet and phone data", "category": "utilities", "amount_kobo": naira(9000), "frequency": "monthly", "first_due": self.day.isoformat()})
             self.call("manager", "post", "/api/recurring", {"label": "Generator diesel", "category": "utilities", "amount_kobo": naira(16000), "frequency": "weekly", "first_due": self.day.isoformat()})
         if i > 12 and i % 5 == 0:
             self.call("manager", "get", "/api/recurring")
+        if i % 4 == 3:
+            self.settle_suppliers(i)
         if i == 90:
-            self.set_price("Eggs - Min", 170, "Egg prices rising before Christmas"); self.set_price("Eggs - Max", 220, "Egg prices rising before Christmas")
+            self.set_price("Eggs - Min", 170, "Egg prices rising before Christmas", early=True); self.set_price("Eggs - Max", 220, "Egg prices rising before Christmas", early=True)
         if i == 100:
-            self.set_price("Goat", 5200, "Christmas demand")
+            self.set_price("Goat", 5200, "Christmas demand", early=True)
         # ---- events, pre-orders, standing orders
         if i == 0:
             self.call("manager", "post", "/api/events", {"name": "Sallah rush", "kind": "festival", "start_date": self.at(56).isoformat(), "end_date": self.at(60).isoformat()})

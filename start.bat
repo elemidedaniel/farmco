@@ -13,6 +13,7 @@ if not exist .venv (
   call .venv\Scripts\python -m pip install --quiet --upgrade pip
   call .venv\Scripts\python -m pip install --quiet -r requirements.txt
 )
+call .venv\Scripts\python -m pip install --quiet -r requirements.txt >nul 2>nul
 echo.
 echo FarmCo is starting. Keep this window open while the shop is open.
 echo Open http://localhost:8000 in your browser.

@@ -71,7 +71,7 @@ async function api(method, url, body) {
   if (!res.ok) throw new Error((data && data.detail) || `Something went wrong (${res.status}).`);
   return data;
 }
-const get = (u) => api("GET", u), post = (u, b) => api("POST", u, b || {}), put = (u, b) => api("PUT", u, b), patch = (u, b) => api("PATCH", u, b);
+const get = (u) => api("GET", u), post = (u, b) => api("POST", u, b || {}), put = (u, b) => api("PUT", u, b), del = (u) => api("DELETE", u), patch = (u, b) => api("PATCH", u, b);
 const attempt = async (fn) => { try { return await fn(); } catch (e) { toast(e.message, true); return undefined; } };
 
 function modal(title, body, actions) {
@@ -222,8 +222,8 @@ async function refreshAlertBadge() {
 }
 
 function go(id) {
+  if (id === "payables") { id = "orders"; FC.txTab = "payables"; }
   if (id === "preorders") { id = "orders"; FC.txTab = "pre"; }
-  if (id === "today") { id = "reports"; FC.rTab = "today"; }
   FC.current = id === "owing" ? "orders" : id;
   if (id === "owing") FC.txTab = "owing";
   for (const b of document.querySelectorAll("#nav button")) b.className = b.dataset.id === (id === "owing" ? "orders" : id) ? "on" : "";

@@ -27,10 +27,13 @@ function miniTabs(parent, defs) {
 // ---------------------------------------------------------------- one expense dialog for every kind of cost
 async function expenseDialog(preset, done) {
   preset = preset || {};
-  const [depts, batches, animals] = (await attempt(() => Promise.all([get("/api/departments"), get("/api/batches"), get("/api/animals?status=alive")]))) || [];
+  const [depts, batches, animals, sups] = (await attempt(() => Promise.all([get("/api/departments"), get("/api/batches"), get("/api/animals?status=alive"), get("/api/suppliers")]))) || [];
   if (!depts) return;
   const date = dateField(), cat = select(Object.entries(CAT_LABEL), preset.category || "feed"), amt = nairaInput(), kg = h("input", { type: "number", min: "0", step: "any", placeholder: "kg of feed (optional)" });
-  const desc = h("input", { placeholder: "e.g. 20 bags of starter feed" }), sup = h("input", { placeholder: "Supplier (optional)" });
+  const desc = h("input", { placeholder: "e.g. 20 bags of starter feed" }), sup = select([["", "No supplier"], ...sups.map((x) => [x.id, x.name])], ""), paidNow = nairaInput("Paid now (empty = paid in full)");
+  const paidField = field("Paid now (naira)", paidNow), supNote = h("p", { class: "small muted" }, "Not paying everything today? Type what you paid now (0 for nothing). The rest is listed under Transactions > Payables until you pay it.");
+  const syncSup = () => { paidField.style.display = sup.value ? "" : "none"; supNote.style.display = sup.value ? "" : "none"; };
+  sup.addEventListener("change", syncSup); syncSup();
   const scopes = [["general", "Whole farm"], ["department", "One department"], ["batch", "One batch"], ["animal", "One animal"]];
   const scope = choice(preset.lock ? scopes.filter((s) => s[0] === preset.scope) : scopes, preset.scope || "general");
   const target = h("div", {});
@@ -53,11 +56,11 @@ async function expenseDialog(preset, done) {
   const kgField = field("Feed quantity (kg)", kg);
   const sync = () => { kgField.style.display = cat.value === "feed" && scope.value !== "general" ? "" : "none"; };
   cat.addEventListener("change", sync); scope.addEventListener("change", sync); sync();
-  modal(preset.title || "Add a cost", h("div", {}, h("div", { class: "two" }, field("Date", date), field("Amount (naira)", amt)), field("Type", cat), kgField, coversField, coversNote, field("What was it for?", desc), field("Supplier", sup),
+  modal(preset.title || "Add a cost", h("div", {}, h("div", { class: "two" }, field("Date", date), field("Amount (naira)", amt)), field("Type", cat), kgField, coversField, coversNote, field("What was it for?", desc), field("Supplier", sup), paidField, supNote,
     preset.lock ? null : field("Belongs to", scope), target),
     (close) => [h("button", { class: "btn alt", onclick: close }, "Cancel"), h("button", { class: "btn", onclick: async () => {
       const id = target.sel ? +target.sel.value : null, s = scope.value;
-      const r = await attempt(() => post("/api/expenses", { spent_on: date.value, category: cat.value, amount_kobo: toKobo(amt.value), description: desc.value, supplier: sup.value,
+      const r = await attempt(() => post("/api/expenses", { spent_on: date.value, category: cat.value, amount_kobo: toKobo(amt.value), description: desc.value, supplier_id: sup.value ? +sup.value : null, paid_kobo: sup.value && paidNow.value !== "" ? toKobo(paidNow.value) : null,
         quantity_kg: cat.value === "feed" && kg.value ? kg.value : null, department_id: s === "department" ? id : null, batch_id: s === "batch" ? id : null, animal_id: s === "animal" ? id : null, covers_days: (s === "general" || s === "department") && +covers.value > 1 ? +covers.value : null }));
       if (r) { close(); toast("Saved. Costs and prices are updated."); if (done) done(); }
     } }, "Save")]);

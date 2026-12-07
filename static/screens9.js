@@ -1,28 +1,5 @@
 "use strict";
-/* Today (the daily to-do list) and Repeating costs. */
-
-FC.sub.today = async function (view) {
-  const box = h("div", {});
-  view.append(box);
-  const goTo = (id) => { if (id && (FC.screens[id] || id === "owing" || id === "preorders")) go(id); };
-  async function load() {
-    const t = await attempt(() => get("/api/todo"));
-    if (!t) return;
-    clear(box);
-    if (t.posted.length) box.append(h("div", { class: "note" }, `Recorded for you: ${t.posted.join("; ")}.`));
-    const now = t.items.filter((i) => i.level === "now"), soon = t.items.filter((i) => i.level === "soon"), info = t.items.filter((i) => i.level === "info");
-    const row = (i) => h("div", { class: "card" }, h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "bold" }, i.title), i.detail ? h("div", { class: "small muted" }, i.detail) : null),
-      i.tick ? h("button", { class: "btn", onclick: async () => { if (await attempt(() => post("/api/todo/done", { key: i.key }))) { toast("Ticked off."); load(); } } }, "Done") : null,
-      i.link ? h("button", { class: "btn alt", onclick: () => goTo(i.link) }, "Open") : null));
-    box.append(h("div", { class: "kpis" }, kpi("To do now", String(now.length)), kpi("Soon", String(soon.length))));
-    if (!t.items.length) box.append(h("p", { class: "muted" }, "Nothing needs you right now. Good."));
-    if (now.length) box.append(h("h2", {}, "Do today"), ...now.map(row));
-    if (soon.length) box.append(h("h2", {}, "Soon"), ...soon.map(row));
-    if (info.length) box.append(h("h2", {}, "Coming up"), ...info.map(row));
-    box.append(h("p", { class: "small muted" }, "Vaccine reminders follow a common starting schedule. Confirm the vaccines with your vet and tick off what you really gave."));
-  }
-  load();
-};
+/* Repeating costs, and the Reports page (Report + Advisor). */
 
 async function costsRepeating(body) {
   const list = h("div", {});
@@ -52,7 +29,7 @@ async function costsRepeating(body) {
 const fmtDay = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
 FC.screens.reports = function (view) {
-  const cur = FC.rTab || "today";
+  const cur = FC.rTab || "overview";
   FC.rTab = null;
-  tabsView(view, "Reports", [["today", "Today", FC.sub.today], ["overview", "Sales and money", FC.sub.overview]], cur);
+  tabsView(view, "Reports", [["overview", "Report", FC.sub.overview], ...(FC.me.role === "owner" ? [["advisor", "Advisor", FC.sub.advisor]] : [])], cur);
 };

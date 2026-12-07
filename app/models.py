@@ -466,6 +466,8 @@ class Expense(Base):
     department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), nullable=True)   # a cost of one department (feed for the goats). None + no batch + no animal = general farm cost
     quantity_milli: Mapped[int | None] = mapped_column(Integer, nullable=True)                         # feed in kg x 1000, to work out feed conversion
     covers_days: Mapped[int | None] = mapped_column(Integer, nullable=True)                            # a lump purchase counted over this many days (feed for 60 days, a pen for 5 years)
+    supplier_id: Mapped[int | None] = mapped_column(ForeignKey("suppliers.id"), nullable=True, index=True)
+    on_credit: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")   # bought without paying in full: tracked in payables
     pool: Mapped[str | None] = mapped_column(String(12), nullable=True)   # "herd:<product id>": shared upkeep of one kind of animal ("livestock" = older entries shared by every kind)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
@@ -591,3 +593,63 @@ class TodoDone(Base):
     key: Mapped[str] = mapped_column(String(80), unique=True)
     done_on: Mapped[date] = mapped_column(Date)
     done_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+
+class Supplier(Base):
+    __tablename__ = "suppliers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    phone: Mapped[str] = mapped_column(String(30), default="")
+    note: Mapped[str] = mapped_column(String(200), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class SupplierPayment(Base):
+    """Money paid to a supplier against one purchase."""
+
+    __tablename__ = "supplier_payments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), index=True)
+    expense_id: Mapped[int] = mapped_column(ForeignKey("expenses.id"), index=True)
+    amount_kobo: Mapped[int] = mapped_column(Integer)
+    method: Mapped[str] = mapped_column(String(10), default="cash")
+    paid_on: Mapped[date] = mapped_column(Date)
+    reference: Mapped[str] = mapped_column(String(80), default="")
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class AdvisorNote(Base):
+    """A briefing or an answer the business advisor wrote, kept so the owner can read it again."""
+
+    __tablename__ = "advisor_notes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    kind: Mapped[str] = mapped_column(String(10))          # brief | question
+    question: Mapped[str] = mapped_column(String(500), default="")
+    answer: Mapped[str] = mapped_column(Text)
+    period: Mapped[str] = mapped_column(String(30), default="")
+    model: Mapped[str] = mapped_column(String(60), default="")
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+
+class AdvisorChat(Base):
+    __tablename__ = "advisor_chats"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    title: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class AdvisorMessage(Base):
+    __tablename__ = "advisor_messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    chat_id: Mapped[int] = mapped_column(ForeignKey("advisor_chats.id"), index=True)
+    role: Mapped[str] = mapped_column(String(10))            # user | assistant
+    content: Mapped[str] = mapped_column(Text)
+    sources: Mapped[str] = mapped_column(Text, default="[]")     # what the answer was built from
+    warnings: Mapped[str] = mapped_column(Text, default="[]")    # figures that could not be matched to the records
+    followups: Mapped[str] = mapped_column(Text, default="[]")   # questions suggested for next
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)

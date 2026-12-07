@@ -52,6 +52,14 @@ def build(db: Session) -> dict:
             items.append({"key": None, "kind": "standing", "level": "now", "title": f"Regular order today: {so.name} for {so.customer.name}.", "detail": "Load it on the Sell screen.", "link": "sell"})
     for r in db.scalars(select(Recurring).where(Recurring.active.is_(True), Recurring.next_due <= today + timedelta(days=3), Recurring.next_due > today)):
         items.append({"key": None, "kind": "bill", "level": "info", "title": f"Coming up: {r.label} ₦{r.amount_kobo / 100:,.2f} on {r.next_due:%d %b}.", "detail": "It is recorded for you on that day. Make sure the money is ready.", "link": "costs"})
+    from . import suppliers
+
+    pay = suppliers.payables(db)
+    for r in pay["suppliers"]:
+        if r["overdue_kobo"]:
+            items.append({"key": None, "kind": "supplier_due", "level": "now", "title": f"The farm owes {r['name']} ₦{r['owing_kobo'] / 100:,.2f}; the oldest bill is {r['oldest_days']} days old (due after {pay['due_days']} days).", "detail": "Pay it, or call them to agree a date.", "link": "payables"})
+    for r in suppliers.price_rises(db):
+        items.append({"key": None, "kind": "supplier_price", "level": "soon", "title": f"{r['supplier']} raised the price of {r['category']} by {r['change_pct']}% (now ₦{r['per_kg_kobo'] / 100:,.2f} per kg).", "detail": "Check other suppliers before you buy again.", "link": "payables"})
     order = {"now": 0, "soon": 1, "info": 2}
     items.sort(key=lambda i: order[i["level"]])
     return {"date": today.isoformat(), "items": items, "posted": posted}

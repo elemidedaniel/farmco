@@ -26,7 +26,8 @@ POSITIVE_KINDS = ("produced", "count_adjust", "convert_in", "void_return")
 
 # ---------------------------------------------------------------- batches and expenses
 def add_expense(db: Session, user: User, *, spent_on: date, category: str, amount_kobo: int, description: str = "", supplier: str = "",
-                batch_id: int | None = None, animal_id: int | None = None, department_id: int | None = None, quantity_kg=None, covers_days: int | None = None) -> Expense:
+                batch_id: int | None = None, animal_id: int | None = None, department_id: int | None = None, quantity_kg=None, covers_days: int | None = None,
+                supplier_id: int | None = None, paid_kobo: int | None = None) -> Expense:
     """Money spent. With no batch, animal or department it is a GENERAL farm cost (wages, electricity, structures) shared across the farm."""
     from .models import Animal, Department
 
@@ -58,10 +59,27 @@ def add_expense(db: Session, user: User, *, spent_on: date, category: str, amoun
         qty = to_milli(quantity_kg)
         if qty <= 0:
             raise BusinessError("The quantity must be more than zero.")
+    on_credit = False
+    if supplier_id is not None:
+        from .models import Supplier
+
+        sup = db.get(Supplier, supplier_id)
+        if sup is None:
+            raise BusinessError("That supplier was not found.")
+        supplier = sup.name
+        if paid_kobo is not None and not 0 <= paid_kobo <= amount_kobo:
+            raise BusinessError("The amount paid cannot be more than the cost.")
+        on_credit = paid_kobo is not None and paid_kobo < amount_kobo
+    elif paid_kobo is not None and paid_kobo < amount_kobo:
+        raise BusinessError("Choose the supplier you owe the rest to. Without a supplier, a cost is paid in full.")
     exp = Expense(spent_on=spent_on, category=category, amount_kobo=amount_kobo, description=description.strip()[:200], supplier=supplier.strip()[:80],
-                  batch_id=batch_id, animal_id=animal_id, department_id=department_id, quantity_milli=qty, covers_days=covers_days, created_by=user.id)
+                  batch_id=batch_id, animal_id=animal_id, department_id=department_id, quantity_milli=qty, covers_days=covers_days, created_by=user.id, supplier_id=supplier_id, on_credit=on_credit)
     db.add(exp)
     db.flush()
+    if on_credit and paid_kobo:
+        from .models import SupplierPayment
+
+        db.add(SupplierPayment(supplier_id=supplier_id, expense_id=exp.id, amount_kobo=paid_kobo, method="cash", paid_on=spent_on, reference="paid when bought", created_by=user.id))
     return exp
 
 

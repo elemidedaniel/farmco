@@ -32,6 +32,8 @@ class ExpenseIn(BaseModel):
     department_id: int | None = None
     quantity_kg: Decimal | None = None
     covers_days: int | None = Field(default=None, ge=1, le=3660)
+    supplier_id: int | None = None
+    paid_kobo: int | None = Field(default=None, ge=0)
 
 
 class ReasonIn(BaseModel):
@@ -46,7 +48,7 @@ def expense_out(db: Session, e: Expense, names: dict[int, str]) -> dict:
             "supplier": e.supplier, "batch": batch.name if batch else None, "batch_id": e.batch_id, "animal": animal.tag if animal else None,
             "department_id": e.department_id, "department": dept_names.get(e.department_id), "quantity_kg": e.quantity_milli / 1000 if e.quantity_milli else None,
             "scope": "batch" if e.batch_id else "animal" if e.animal_id else "department" if e.department_id else "general",
-            "covers_days": e.covers_days, "by": names.get(e.created_by, ""), "voided": e.voided_at is not None, "void_reason": e.void_reason}
+            "covers_days": e.covers_days, "supplier_id": e.supplier_id, "on_credit": e.on_credit, "by": names.get(e.created_by, ""), "voided": e.voided_at is not None, "void_reason": e.void_reason}
 
 
 class PeriodIn(BaseModel):

@@ -16,6 +16,9 @@ DEFAULT_SETTINGS = {
     "margin_high_pct": "30",            # a price giving more profit than this over cost shows "too high"
     "split_rules": "{}",                # how each kind of general farm cost is shared across departments (see costrules.py)
     "dept_percent": "{}",               # owner-set percentage per department for costs shared by "percent"
+    "backup_copy_folder": "",           # every backup is also copied here (a USB drive or cloud-synced folder)
+    "advisor_groq_model": "openai/gpt-oss-120b",   # the Groq model behind the advisor chat
+    "supplier_due_days": "14",          # a supplier bill unpaid after this many days is overdue
     "credit_due_days": "14",            # a credit sale not paid after this many days is overdue
     "preorder_cancel_fee_pct": "10",    # cancelling a pre-order keeps this % of the deposit
 }

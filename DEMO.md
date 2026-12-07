@@ -40,10 +40,21 @@ Five trusted customers can buy now and pay later: Hotel Royale (limit ₦600,000
 - **At the till:** pick a credit customer, choose **Pay later** (or Split payment to take part now). A customer with no limit, or an overdue debt, is refused with the reason.
 - **Insights > Profit and loss** shows how much customers still owe; the daily close shows money received on the day it came in, not the day of the sale.
 
-## Today and repeating costs (new)
+## Repeating costs
 
-- **Today (manager and owner home screen):** vaccines due by flock age (tick Done), overdue debts, weighings, late pre-orders, regular orders due, pick-ups tomorrow and shifts left open. Demo: BRL-0003's Newcastle booster is 13 days late.
-- **Costs > Repeating costs:** "Generator diesel" (weekly) and "Internet and phone data" (monthly) were entered once on day 12 and FarmCo recorded every date since. They show in All expenses as "(repeating)". Add your own with + Repeating cost.
+**Costs > Repeating costs:** "Generator diesel" (weekly) and "Internet and phone data" (monthly) were entered once on day 12 and FarmCo recorded every date since. They show in All expenses as "(repeating)". Add your own with + Repeating cost.
+
+## Suppliers and payables (new)
+
+- Five suppliers: Grand Feed Mill, Sunrise Hatchery, VetCare Pharmacy, Lagos Fuel Depot, Agro Supplies Ltd. Many purchases were bought on credit (nothing or a third paid up front).
+- **Transactions > Payables:** what the farm owes, how old, and a Pay button. Grand Feed Mill is overdue on purpose (it stopped being paid); Agro Supplies was paid in two parts. Click a supplier for its purchases, payments and **price per kg over time**.
+- When you add a cost, pick a supplier and type what you paid now (0 for nothing); the rest becomes a payable.
+- **Reports > Sales and money > Month-end report (PDF):** pick a month and download a printable report (sales, costs, each department, who owes whom, best sellers, things to act on).
+- **Settings > Backup:** "Keep a second copy somewhere safe" (a USB or cloud-synced folder) and "Download a backup file" (owner).
+
+## Advisor (Reports > Advisor, owner)
+
+A chat that answers from the demo farm's numbers. It needs a Groq key (free at console.groq.com): paste it on that screen. Try: "Which department makes the most profit?", "Who owes us money?", "Are any of my batches doing badly?", "Anything to check with my staff?". Each answer lists the records it came from, and any figure it cannot match to your records is marked in red. Ask it something it cannot know (like tomorrow's feed price) and it should say it does not have that. Nothing in the demo is real, so nothing private is sent.
 
 ## A quick tour
 

@@ -28,6 +28,7 @@ function insMoney(body) {
         kpi("Cash result", naira(cash), cash >= 0 ? "money in minus money spent" : "spent more than came in"),
         kpi("Profit on what was sold", p.margin_gross_profit_kobo == null ? "Set costs" : naira(p.margin_gross_profit_kobo), p.margin_pct == null ? "" : `${p.margin_pct}% margin`)),
       p.owed_by_customers_kobo ? h("div", { class: "note" }, `Customers still owe the farm ${naira(p.owed_by_customers_kobo)}${p.overdue_by_customers_kobo ? ` (${naira(p.overdue_by_customers_kobo)} overdue)` : ""}. This is already counted in sales, but not yet in your pocket. See the Owing screen.`) : null,
+      p.owed_to_suppliers_kobo ? h("div", { class: "note" }, `The farm still owes suppliers ${naira(p.owed_to_suppliers_kobo)}${p.overdue_to_suppliers_kobo ? ` (${naira(p.overdue_to_suppliers_kobo)} overdue)` : ""}. These costs are already counted; the money has not left yet. See Transactions > Payables.`) : null,
       h("div", { class: "note" }, p.note),
       p.unallocated_overhead_kobo ? h("div", { class: "note" }, `${naira(p.unallocated_overhead_kobo)} of general farm cost was not carried by any animal or batch (nothing on the farm that month). It is still part of your costs.`) : null,
       p.prepaid_kobo ? h("div", { class: "note" }, `${naira(p.prepaid_kobo)} is paid in advance and belongs to coming months.`) : null,

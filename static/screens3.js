@@ -11,6 +11,11 @@ const kpi = (label, value, sub) => h("div", { class: "kpi" }, h("div", { class: 
 const monthName = (ym) => { const [y, m] = ym.split("-"); return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m - 1] + " " + y; };
 
 // ---------------------------------------------------------------- REPORTS
+function monthPdf() {
+  const t = todayIso(), prev = new Date(+t.slice(0, 4), +t.slice(5, 7) - 2, 1), val = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, "0")}`;
+  const m = h("input", { type: "month", value: val, max: t.slice(0, 7), style: "width:150px" });
+  return h("div", { class: "row" }, m, h("button", { class: "btn alt", onclick: () => window.open(`/api/reports/monthly.pdf?month=${m.value}`, "_blank") }, "Month-end report (PDF)"));
+}
 FC.sub.overview = function (view) {
   const ranges = { today: ["Today", () => [todayIso(), todayIso()]], "7": ["Last 7 days", () => [addDays(todayIso(), -6), todayIso()]], "30": ["Last 30 days", () => [addDays(todayIso(), -29), todayIso()]],
     month: ["This month", () => [todayIso().slice(0, 8) + "01", todayIso()]], "90": ["Last 90 days", () => [addDays(todayIso(), -89), todayIso()]], "365": ["Last 12 months", () => [addDays(todayIso(), -364), todayIso()]] };
@@ -94,7 +99,7 @@ FC.sub.overview = function (view) {
           h("td", { class: "n" }, s.counted_cash_kobo == null ? "–" : naira(s.counted_cash_kobo)), h("td", { class: "n bold" }, s.variance_kobo == null ? "–" : s.variance_kobo === 0 ? "Exact" : naira(s.variance_kobo))))) : h("p", { class: "muted" }, "No shifts."));
   }
 
-  view.append(h("div", { class: "row" }, h("h2", { class: "grow" }, "Sales and money"), sel), body);
+  view.append(h("div", { class: "row" }, h("h2", { class: "grow" }, "Sales and money"), monthPdf(), sel), body);
   load();
 };
 
@@ -244,8 +249,13 @@ FC.screens.settings = function (view) {
     const backups = await attempt(() => get("/api/admin/backups"));
     clear(data).append(h("div", { class: "card" }, h("h2", {}, "Backup and export"),
       h("p", { class: "small muted" }, "FarmCo makes a backup copy every night at 23:30 while the shop computer is on, and keeps the last 30. Copy the backups folder to a flash drive or cloud drive now and then, so one broken computer cannot take your records."),
-      h("div", { class: "row" }, h("button", { class: "btn", onclick: async () => { const r = await attempt(() => post("/api/admin/backup")); if (r) { toast("Backup saved: " + r.file); loadData(); } } }, "Back up now"),
-        h("a", { class: "btn alt", href: "/api/admin/export.xlsx", style: "text-decoration:none;display:inline-block", download: "" }, "Download everything as Excel")),
+      h("div", { class: "row" }, h("button", { class: "btn", onclick: async () => { const r = await attempt(() => post("/api/admin/backup")); if (r) { toast(r.copy_error ? "Backup saved here, but NOT copied: " + r.copy_error : r.copied_to ? "Backup saved and copied to " + r.copied_to : "Backup saved: " + r.file, !!r.copy_error); loadData(); } } }, "Back up now"),
+        h("a", { class: "btn alt", href: "/api/admin/export.xlsx", style: "text-decoration:none;display:inline-block", download: "" }, "Download everything as Excel"),
+        FC.me.role === "owner" ? h("a", { class: "btn alt", href: "/api/admin/backup.db", style: "text-decoration:none;display:inline-block", download: "" }, "Download a backup file") : null),
+      FC.me.role === "owner" ? (() => { const f = h("input", { placeholder: "e.g. E:\\FarmCo-backups   or   C:\\Users\\You\\OneDrive\\FarmCo", style: "width:100%", value: FC.copyFolder || "" });
+        attempt(() => get("/api/settings")).then((s) => { if (s) f.value = s.backup_copy_folder || ""; });
+        return h("div", { class: "card" }, h("h3", {}, "Keep a second copy somewhere safe"), h("p", { class: "small muted" }, "Choose a folder on a USB drive, or a folder your cloud app (OneDrive, Dropbox, Google Drive) keeps in sync. Every backup is then copied there too. Leave empty to turn this off."), f,
+          h("button", { class: "btn", style: "margin-top:8px", onclick: async () => { if (await attempt(() => put("/api/settings", { values: { backup_copy_folder: f.value } }))) toast(f.value.trim() ? "Saved. The next backup is copied there." : "Second copy turned off."); } }, "Save folder")); })() : null,
       h("h3", {}, "Recent backups"), backups && backups.length ? h("table", {}, backups.slice(0, 8).map((b) => h("tr", {}, h("td", {}, b.name), h("td", { class: "n" }, b.size_kb + " KB"), h("td", {}, b.modified)))) : h("p", { class: "muted" }, "No backups yet.")));
   }
 

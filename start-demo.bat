@@ -13,6 +13,7 @@ if not exist .venv (
   call .venv\Scripts\python -m pip install --quiet --upgrade pip
   call .venv\Scripts\python -m pip install --quiet -r requirements.txt
 )
+call .venv\Scripts\python -m pip install --quiet -r requirements.txt >nul 2>nul
 if not exist data\demo.db (
   echo Building the demo farm. This takes about a minute...
   call .venv\Scripts\python -m app.demo
